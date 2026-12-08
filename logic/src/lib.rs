@@ -1,411 +1,635 @@
-use exact_game::character::Character;
-use exact_game::collect::{drift, Collectable};
-use exact_game::spawn::Spawner;
+pub mod camera;
+pub mod terrain;
+pub mod types;
+
 use exact_game::*;
+pub use types::*;
 
-#[derive(Default, Args)]
-pub struct Options {
-    pub seed: u64,
-    #[live]
-    pub paused: bool,
-    #[restart]
-    pub restart: bool,
-}
-#[derive(Default, Component)]
-pub struct Beacon {
-    pub lit: bool,
-}
-/// The critter sleeps until the player comes near, then follows the player,
-/// runs from lit beacons and drops coins, and starves unless fed.
-#[derive(Default, Component)]
-pub struct Critter {
-    pub awake: bool,
-    pub starved: bool,
-    /// The tick it last ate (or woke); hunger is the time since, read by `hunger`.
-    pub fed_at: u64,
-    /// Its turning rate while it wanders, for `steer::wander`.
-    pub turn: f32,
-    /// When its next coin is owed, and that coin's serial.
-    pub drops: Spawner,
-    /// Serials of coins owed but not yet dropped: at most five lie on the ground.
-    pub owed: Vec<u32>,
-}
-impl Critter {
-    /// From 0, just fed, to 1, starved.
-    pub fn hunger(&self, tick: u64) -> f32 {
-        // Apart, so rustfmt lays this out the same whatever name a new game gives the type.
-        let starves = (STARVES_AFTER_S * TerraformExact::HZ) as f32;
-        (tick.saturating_sub(self.fed_at) as f32 / starves).min(1.0)
-    }
-}
-/// The shape of this game's saves. `Game::restorable` refuses a save of another
-/// version by name, so a save from before a change fails at restore, not on a
-/// later tick.
-#[derive(Default, Resource)]
-pub struct SaveContract {
-    pub version: u32,
-}
-/// Bump when a save from the previous version cannot run in this one. Version 2
-/// adds the critter, its coins and the shop.
-pub const SAVE_CONTRACT: u32 = 2;
-/// What the player owns: coins and the shoes' level.
-#[derive(Default, Resource)]
-pub struct Shop {
-    pub coins: u32,
-    /// Every coin the player has picked up, spent or not.
-    pub earned: u32,
-    pub shoes: u32,
-}
-/// One shop row as the HUD shows it.
-#[derive(Clone, Debug, Default, PartialEq, Data)]
-pub struct ShopRow {
-    pub key: String,
-    pub name: String,
-    pub price: u32,
-    pub action: String,
-    /// Why it cannot be bought now; empty when it can.
-    pub reason: String,
-}
-#[derive(Default, Data)]
-struct Hud {
-    coins: u32,
-    critter: String,
-    shop: Vec<ShopRow>,
-}
+use crate::camera::{apply_camera_transform, screen_ray, update_camera};
+use crate::terrain::build_terrain_model;
 
-/// Seconds from fed to starved; a critter can eat once it is half hungry.
-pub const STARVES_AFTER_S: u32 = 40;
-/// Seconds between coins while the critter is awake and fed.
-pub const COIN_EVERY_S: u32 = 2;
-pub const FEED_PRICE: u32 = 6;
-/// Each pair of shoes costs this more than the last, up to three.
-pub const SHOES_PRICE: u32 = 8;
-/// Shop rows in key order: key, name and the `Actions` button that buys it.
-pub const ITEMS: [(&str, &str, &str); 2] = [("1", "Feed", "feed"), ("2", "Shoes", "shoes")];
-
-/// Item `i`'s price, or why it is locked.
-fn price(w: &World, i: usize) -> Result<u32, &'static str> {
-    let shop = w.resource::<Shop>();
-    let critter = w.get::<Critter>("critter");
-    match i {
-        0 => match critter {
-            None => Err("No critter"),
-            Some(c) if !c.awake => Err("Asleep"),
-            Some(c) if c.starved => Err("Starved"),
-            Some(c) if c.hunger(w.tick()) < 0.5 => Err("Not hungry"),
-            Some(_) => Ok(FEED_PRICE),
-        },
-        _ if shop.shoes == 3 => Err("Max level"),
-        _ => Ok(SHOES_PRICE * (shop.shoes + 1)),
-    }
-}
-/// The shop as the HUD shows it.
-pub fn shop_rows(w: &World) -> Vec<ShopRow> {
-    let coins = w.resource::<Shop>().coins;
-    ITEMS
-        .iter()
-        .enumerate()
-        .map(|(i, &(key, name, action))| {
-            let (price, reason) = match price(w, i) {
-                Ok(p) if p > coins => (p, format!("Need {p}")),
-                Ok(p) => (p, String::new()),
-                Err(lock) => (0, lock.to_owned()),
-            };
-            ShopRow {
-                key: key.into(),
-                name: name.into(),
-                price,
-                action: action.into(),
-                reason,
-            }
-        })
-        .collect()
-}
 pub struct TerraformExact;
+
 impl Game for TerraformExact {
     const ID: &'static str = "terraform-exact";
-    const HZ: u32 = 120;
-    const ASSETS: &'static [&'static str] = &["crate.model"];
+    const HZ: u32 = 60;
+    const ASSETS: &'static [&'static str] = &[
+        "stone_albedo.tex",
+        "stone_normal.tex",
+        "stone_mr.tex",
+        "moss_stone_albedo.tex",
+        "moss_stone_normal.tex",
+        "moss_stone_mr.tex",
+        "plaster_albedo.tex",
+        "plaster_normal.tex",
+        "plaster_mr.tex",
+        "brick_albedo.tex",
+        "brick_normal.tex",
+        "brick_mr.tex",
+        "shingle_albedo.tex",
+        "shingle_normal.tex",
+        "shingle_mr.tex",
+        "timber_albedo.tex",
+        "timber_normal.tex",
+        "timber_mr.tex",
+        "cobble_albedo.tex",
+        "cobble_normal.tex",
+        "cobble_mr.tex",
+        "bark_albedo.tex",
+        "bark_normal.tex",
+        "bark_mr.tex",
+        "meadow_albedo.tex",
+        "meadow_normal.tex",
+        "meadow_mr.tex",
+        "foliage_albedo.tex",
+        "foliage_normal.tex",
+    ];
     type Args = Options;
+
     fn actions() -> Actions {
         Actions::new()
             .stick("move", Stick::wasd().or_arrows().or_pad(Pad::Left))
-            .button("light", &["KeyE", "GamepadWest"])
-            .button("jump", &["Space", "GamepadSouth"])
-            .button("feed", &["Digit1"])
-            .button("shoes", &["Digit2"])
+            .button("orbit", &["MouseRight"])
+            .button("orbit_alt", &["MouseMiddle"])
+            .button("orbit_left", &["KeyQ"])
+            .button("orbit_right", &["KeyE"])
+            .button("zoom_in", &["Equal", "NumpadAdd"])
+            .button("zoom_out", &["Minus", "NumpadSubtract"])
+            .button("tool_1", &["Digit1"])
+            .button("tool_2", &["Digit2"])
+            .button("tool_3", &["Digit3"])
+            .button("tool_4", &["Digit4"])
+            .button("tool_5", &["Digit5"])
+            .button("tool_6", &["Digit6"])
+            .button("tool_7", &["Digit7"])
+            .button("tool_8", &["Digit8"])
+            .button("undo", &["KeyZ"])
+            .button("cycle_time", &["KeyT"])
     }
+
     fn restorable(saved: &World) -> Result<(), String> {
         match saved.try_resource::<SaveContract>().map(|c| c.version) {
             Some(SAVE_CONTRACT) => Ok(()),
             found => Err(format!(
                 "its save contract is {}; this build reads version {SAVE_CONTRACT}",
-                found.map_or("absent (version 1)".into(), |v| v.to_string())
+                found.map_or("absent".into(), |v| v.to_string())
             )),
         }
     }
+
     fn register(w: &mut World, _: &std::collections::BTreeMap<&str, Value>) {
-        // Coins first appear after setup; a fresh process restores them only if registered.
-        w.register::<Collectable>();
+        w.register_resource::<SaveContract>()
+            .register_resource::<GladeState>()
+            .register_resource::<OrbitCamera>()
+            .register::<GladeRenderData>();
     }
+
     fn setup(w: &mut World, args: &Options) {
-        w.reseed(args.seed);
+        w.reseed(if args.seed == 0 { 42 } else { args.seed });
         w.insert_resource(SaveContract {
             version: SAVE_CONTRACT,
         });
-        // Colours are CSS, as in app.contract; the renderer decodes them to linear light.
-        let sky = Color::hex("#bad6d1");
-        w.insert_resource(Environment {
-            background: Some(sky),
-            fog: Some(Fog {
-                color: Some(sky),
-                ..Fog::new(0.02, 0.08)
-            }),
-            ..Environment::default()
+
+        let mut glade = GladeState {
+            terrain: TerrainField::starter_meadow(),
+            tool: Tool::Raise,
+            material: MaterialKind::Plaster,
+            roof: RoofTint::Terracotta,
+            time_of_day: TimeOfDay::GoldenHour,
+            terrain_rev: 1,
+            structure_rev: 1,
+            foliage_rev: 1,
+            ..Default::default()
+        };
+        glade.terrain.paint_path_segment([-5.5, 4.5], [1.2, 1.8], 1.1, false);
+        glade.terrain.paint_path_segment([1.2, 1.8], [4.5, -3.8], 1.05, false);
+        glade.terrain.recompute_clear_mask(&glade.buildings, &glade.walls);
+
+        let cam = OrbitCamera::default();
+        w.insert_resource(glade);
+        w.insert_resource(cam.clone());
+
+        w.insert_resource(Shadows {
+            resolution: 2048,
+            distance: 72.0,
+            cascades: 3,
+            softness: 1.8,
+            strength: 0.88,
+            ..Shadows::default()
         });
-        w.spawn((
-            Transform::default(),
-            Mesh::plane(40.0, 40.0),
-            Material::grid(Color::hex("#6f8486"), 1.0),
-        ));
-        let player = w.spawn_named(
-            "player",
-            (
-                Transform::at(0.0, 0.9, 0.0),
-                Mesh::capsule(0.4, 1.8),
-                Material::hex("#e7aa59"),
-                Character::new().ground(0.9).bounds_xz(-19.6..=19.6),
-            ),
+        w.insert_resource(AmbientOcclusion {
+            radius: 0.75,
+            intensity: 0.65,
+            quality: AoQuality::Medium,
+        });
+
+        // Presentation carrier entity for render hooks.
+        w.spawn_named("atmosphere", Transform::default());
+
+        // Base GPU-displaced terrain grid.
+        let terrain_mesh = w
+            .generated_model("terrain.model", build_terrain_model())
+            .expect("terrain model");
+        w.spawn_named("terrain", (Transform::default(), terrain_mesh));
+
+        // Camera & Sun / Fill lights.
+        w.spawn_named("camera", (Transform::default(), Camera::default()));
+        apply_camera_transform(
+            w,
+            Vec3::new(cam.target_x, cam.target_y, cam.target_z),
+            cam.yaw,
+            cam.pitch,
+            cam.distance,
         );
-        w.spawn_named(
-            "camera",
-            (
-                Transform::default(),
-                Camera::default(),
-                Follow::new(player).offset(0.0, 9.0, 13.0).lag(0.15),
-            ),
-        );
-        w.spawn_named(
-            "sun",
-            (
-                Transform::at(5.0, 10.0, 5.0).looking_at(Vec3::ZERO, Vec3::Y),
-                DirectionalLight::default(),
-            ),
-        );
-        for (i, x) in [2.0, 6.0].into_iter().enumerate() {
-            w.spawn_named(
-                format!("plinth-{}", i + 1),
-                (
-                    Transform::at(x, 0.1, 0.0),
-                    Mesh::cylinder(0.9, 0.2),
-                    Material::hex("#95aaad"),
-                ),
-            );
-            w.spawn_named(
-                format!("beacon-{}", i + 1),
-                (
-                    Transform::at(x, 0.7, 0.0),
-                    Mesh::sphere(0.5),
-                    // Emission is linear light and may exceed 1: it blooms.
-                    Material::hex("#81d7df").emissive(3., 0.45, 0.025),
-                    Glow::default(),
-                    Beacon::default(),
-                ),
-            );
-        }
-        let critter = w.spawn_named(
-            "critter",
-            (
-                Transform::at(-4.0, 0.35, 0.0).looking_at(Vec3::new(0.0, 0.35, 0.0), Vec3::Y),
-                Mesh::sphere(0.35),
-                Material::hex("#b98ad6"),
-                Critter::default(),
-            ),
-        );
-        // A nose, so the way it faces shows.
-        w.spawn((
-            Parent(critter),
-            Transform::at(0.0, 0.05, -0.32),
-            Mesh::sphere(0.12),
-            Material::hex("#6d4a85"),
-        ));
-        w.insert_resource(Shop::default());
-        w.spawn_named(
-            "crate",
-            (Transform::at(-4.0, 0.5, -3.0), Mesh::asset("crate.model")),
-        );
-        w.publish("total", w.count::<Beacon>(|_| true));
-        w.publish("lit", 0);
-        w.publish("near", "");
-        publish_shop(w);
+
+        w.spawn_named("sun", (Transform::default(), DirectionalLight::default()));
+        w.spawn_named("fill", (Transform::default(), DirectionalLight::default()));
+
+        apply_atmosphere(w, TimeOfDay::GoldenHour);
+        publish_hud(w);
     }
+
     fn paused(args: &Options) -> bool {
         args.paused
     }
+
     fn tick(w: &mut World, input: &Input, _: &Options) {
-        w.character("player")
-            .step(input.stick_xz("move"), input.pressed("jump"));
-        let mut near = "";
-        if let Some((_, mut beacon)) = w.nearest_xz_mut::<Beacon>("player", 1.5, |b| !b.lit) {
-            if input.pressed("light") {
-                beacon.lit = true;
-                beacon.glow_to(1.0, 0.5);
+        let mut hud_dirty = false;
+
+        // Handle HUD commands from Contract (`postMessage`).
+        for msg in input.messages() {
+            if handle_command(w, msg) {
+                hud_dirty = true;
+            }
+        }
+
+        // Keyboard tool shortcuts.
+        let key_tools = [
+            ("tool_1", Tool::Building),
+            ("tool_2", Tool::Wall),
+            ("tool_3", Tool::Fence),
+            ("tool_4", Tool::Path),
+            ("tool_5", Tool::Raise),
+            ("tool_6", Tool::Lower),
+            ("tool_7", Tool::Foliage),
+            ("tool_8", Tool::Erase),
+        ];
+        for (action, tool) in key_tools {
+            if input.pressed(action) {
+                w.resource_mut::<GladeState>().tool = tool;
+                hud_dirty = true;
+            }
+        }
+        if input.pressed("undo") {
+            let undone = w.resource_mut::<GladeState>().undo();
+            if undone {
+                let buildings = w.resource::<GladeState>().buildings.clone();
+                let walls = w.resource::<GladeState>().walls.clone();
+                w.resource_mut::<GladeState>()
+                    .terrain
+                    .recompute_clear_mask(&buildings, &walls);
+                hud_dirty = true;
+            }
+        }
+        if input.pressed("cycle_time") {
+            let next = w.resource::<GladeState>().time_of_day.next();
+            w.resource_mut::<GladeState>().time_of_day = next;
+            apply_atmosphere(w, next);
+            hud_dirty = true;
+        }
+
+        // Camera orbit / pan / zoom.
+        update_camera(w, input);
+
+        // Pointer hover & hold-to-sculpt / paint interaction.
+        if step_brush(w, input) {
+            hud_dirty = true;
+        }
+
+        if hud_dirty {
+            publish_hud(w);
+        }
+    }
+
+    fn present(p: &mut Present<'_>, _: &Options) {
+        let t = p.tick() as f32 / Self::HZ as f32;
+        let gust = 0.85 + 0.25 * math::sin(t * 0.48) * math::cos(t * 0.23);
+        let Some(atm) = p.named("atmosphere") else {
+            return;
+        };
+        let (mode, bx, bz, br, active, rev) = {
+            let Some(g) = p.resource::<GladeState>() else {
+                return;
+            };
+            let (bx, bz) = if g.brush.active {
+                (g.brush.last_xz[0], g.brush.last_xz[1])
             } else {
-                near = beacon.name().unwrap_or_default();
-            }
-        }
-        w.publish("lit", w.count::<Beacon>(|b| b.lit));
-        w.publish("near", near);
-        critter(w);
-        coins(w);
-        shop(w, input);
-        publish_shop(w);
-    }
-}
-
-/// Wake on the player's approach; then run from the nearest lit beacon, else
-/// follow the player, else wander; owe coins while fed; starve when not.
-fn critter(w: &mut World) {
-    let (dt, tick) = (w.dt(), w.tick());
-    let player = w.require::<Transform>("player").position;
-    let lights: Vec<Vec3> = w
-        .query::<(&Transform, &Beacon)>()
-        .iter()
-        .filter(|(_, (_, b))| b.lit)
-        .map(|(_, (t, _))| t.position)
-        .collect();
-    let mut droppers = Vec::new();
-    for (e, (pose, critter)) in w.query::<(&mut Transform, &mut Critter)>().iter() {
-        let level = |p: Vec3| Vec3::new(p.x, pose.position.y, p.z);
-        let from_player = level(player) - pose.position;
-        if !critter.awake {
-            if from_player.length() > 2.5 {
-                continue;
-            }
-            critter.awake = true;
-            critter.fed_at = tick;
-            critter.drops = Spawner {
-                next: tick + u64::from(COIN_EVERY_S * TerraformExact::HZ),
-                ..Spawner::every(u64::from(COIN_EVERY_S * TerraformExact::HZ))
+                (g.brush.hover_xz[0], g.brush.hover_xz[1])
             };
-        }
-        if critter.starved || critter.hunger(tick) >= 1.0 {
-            // It earns nothing more, but the coins it already owes still drop.
-            critter.starved = true;
-            if !critter.owed.is_empty() {
-                droppers.push((e, pose.position));
-            }
-            continue;
-        }
-        // Its hunger and its next coin come on later ticks, which observation
-        // cannot see: `clock settle` keeps running while it is awake and fed.
-        w.busy("critter awake: hunger and coins pending");
-        // Equal distances keep the first beacon in entity order.
-        let nearest = lights.iter().map(|l| level(*l)).min_by(|a, b| {
-            a.distance(pose.position)
-                .total_cmp(&b.distance(pose.position))
-        });
-        let s = nearest
-            .and_then(|light| steer::flee(pose, light, 3.0, 3.5, 5.0, dt))
-            .unwrap_or_else(|| {
-                if from_player.length() < 12.0 {
-                    // Stop a little short of the player rather than inside it.
-                    let short = level(player) - from_player.normalize_or_zero() * 1.2;
-                    steer::arrive(pose, short, 2.0, 3.0, 5.0, dt)
-                } else {
-                    steer::wander(pose, &mut w.rng(), &mut critter.turn, 1.2, 2.0, dt)
-                }
-            });
-        pose.position =
-            (pose.position + s.velocity * dt).clamp(Vec3::splat(-19.6), Vec3::splat(19.6));
-        pose.rotation = s.facing;
-        while let Some(serial) = critter.drops.due(tick) {
-            critter.owed.push(serial);
-        }
-        if !critter.owed.is_empty() {
-            droppers.push((e, pose.position));
-        }
-    }
-    // Five coins on the ground at most; owed ones wait in the critter, in order.
-    for (critter, at) in droppers {
-        while w.count::<Collectable>(|_| true) < 5 {
-            let mut owed = w.require_mut::<Critter>(critter);
-            if owed.owed.is_empty() {
-                break;
-            }
-            let serial = owed.owed.remove(0);
-            drop(owed);
-            let at = Vec3::new(at.x + w.rand(-0.5..0.5), 0.06, at.z + w.rand(-0.5..0.5));
-            w.spawn_named(
-                format!("coin-{serial}"),
-                (
-                    Transform::at(at.x, at.y, at.z),
-                    Mesh::cylinder(0.22, 0.06),
-                    Material::hex("#f2c94c").emissive(0.6, 0.45, 0.1),
-                    Collectable,
-                ),
-            );
-        }
-    }
-}
-
-/// Coins within 3 m fly to the player and are counted on arrival.
-fn coins(w: &mut World) {
-    let dt = w.dt();
-    let player = w.require::<Transform>("player").position;
-    let mut taken = Vec::new();
-    for (coin, pose) in w.query::<&mut Transform>().with::<Collectable>().iter() {
-        let d = drift(pose.position, player, 3.0, 6.0, dt);
-        pose.position = d.position;
-        if d.taken {
-            taken.push(coin);
-        }
-    }
-    for coin in taken {
-        w.despawn(coin);
-        let mut shop = w.resource_mut::<Shop>();
-        shop.coins += 1;
-        shop.earned += 1;
-    }
-}
-
-/// Buy on the number keys (or a HUD button holding the same action).
-fn shop(w: &mut World, input: &Input) {
-    for (i, (_, _, action)) in ITEMS.iter().enumerate() {
-        // `pressed`: a tap can go down and up between two ticks.
-        if !input.pressed(action) {
-            continue;
-        }
-        let Ok(price) = price(w, i) else { continue };
-        if price > w.resource::<Shop>().coins {
-            continue;
-        }
-        w.resource_mut::<Shop>().coins -= price;
-        if i == 0 {
-            let tick = w.tick();
-            w.require_mut::<Critter>("critter").fed_at = tick;
-        } else {
-            let shoes = {
-                let mut shop = w.resource_mut::<Shop>();
-                shop.shoes += 1;
-                shop.shoes
+            let active = if g.brush.active {
+                2.0
+            } else if g.brush.hover_valid {
+                1.0
+            } else {
+                0.0
             };
-            w.require_mut::<Character>("player").speed = 4.0 + shoes as f32;
-        }
+            (
+                g.time_of_day.mode_id(),
+                bx,
+                bz,
+                g.tool.brush_radius(),
+                active,
+                g.terrain_rev,
+            )
+        };
+        p.insert(
+            atm,
+            GladeRenderData {
+                wind_time: t,
+                wind_strength: gust,
+                time_mode: mode,
+                cloud_coverage: 0.56,
+                brush_x: bx,
+                brush_z: bz,
+                brush_radius: br,
+                brush_active: active,
+                terrain_rev: rev,
+            },
+        );
     }
 }
 
-fn publish_shop(w: &World) {
-    let critter = match w.get::<Critter>("critter") {
-        Some(c) if !c.awake => "asleep",
-        Some(c) if c.starved => "starved",
-        Some(c) if c.hunger(w.tick()) >= 0.5 => "hungry",
-        Some(_) => "fed",
-        None => "gone",
+fn handle_command(w: &mut World, msg: &str) -> bool {
+    let mut parts = msg.split_whitespace();
+    let Some(cmd) = parts.next() else {
+        return false;
     };
-    w.publish_record(&Hud {
-        coins: w.resource::<Shop>().coins,
-        critter: critter.into(),
-        shop: shop_rows(w),
+    match cmd {
+        "tool" => {
+            if let Some(t) = parts.next().and_then(Tool::parse) {
+                w.resource_mut::<GladeState>().tool = t;
+                return true;
+            }
+        }
+        "material" => {
+            if let Some(m) = parts.next().and_then(MaterialKind::parse) {
+                w.resource_mut::<GladeState>().material = m;
+                return true;
+            }
+        }
+        "roof" => {
+            if let Some(r) = parts.next().and_then(RoofTint::parse) {
+                w.resource_mut::<GladeState>().roof = r;
+                return true;
+            }
+        }
+        "toggle_round" => {
+            let mut g = w.resource_mut::<GladeState>();
+            g.round_building = !g.round_building;
+            return true;
+        }
+        "time" => {
+            let next = match parts.next().and_then(TimeOfDay::parse) {
+                Some(explicit) => explicit,
+                None => w.resource::<GladeState>().time_of_day.next(),
+            };
+            w.resource_mut::<GladeState>().time_of_day = next;
+            apply_atmosphere(w, next);
+            return true;
+        }
+        "undo" => {
+            if w.resource_mut::<GladeState>().undo() {
+                let buildings = w.resource::<GladeState>().buildings.clone();
+                let walls = w.resource::<GladeState>().walls.clone();
+                w.resource_mut::<GladeState>()
+                    .terrain
+                    .recompute_clear_mask(&buildings, &walls);
+                return true;
+            }
+        }
+        "redo" => {
+            if w.resource_mut::<GladeState>().redo() {
+                let buildings = w.resource::<GladeState>().buildings.clone();
+                let walls = w.resource::<GladeState>().walls.clone();
+                w.resource_mut::<GladeState>()
+                    .terrain
+                    .recompute_clear_mask(&buildings, &walls);
+                return true;
+            }
+        }
+        "clear" => {
+            let mut g = w.resource_mut::<GladeState>();
+            g.push_undo();
+            g.terrain = TerrainField::flat();
+            g.buildings.clear();
+            g.walls.clear();
+            g.trees.clear();
+            g.terrain.recompute_clear_mask(&[], &[]);
+            g.terrain_rev += 1;
+            g.structure_rev += 1;
+            g.foliage_rev += 1;
+            return true;
+        }
+        "orbit" => {
+            if let (Some(dyaw), Some(dpitch)) = (
+                parts.next().and_then(|s| s.parse::<f32>().ok()),
+                parts.next().and_then(|s| s.parse::<f32>().ok()),
+            ) {
+                let (target, yaw, pitch, dist) = {
+                    let mut c = w.resource_mut::<OrbitCamera>();
+                    c.yaw += dyaw;
+                    c.pitch = (c.pitch + dpitch).clamp(0.22, 1.28);
+                    (Vec3::new(c.target_x, c.target_y, c.target_z), c.yaw, c.pitch, c.distance)
+                };
+                apply_camera_transform(w, target, yaw, pitch, dist);
+                return true;
+            }
+        }
+        "zoom" => {
+            if let Some(delta) = parts.next().and_then(|s| s.parse::<f32>().ok()) {
+                let (target, yaw, pitch, dist) = {
+                    let mut c = w.resource_mut::<OrbitCamera>();
+                    c.distance = (c.distance + delta).clamp(7.5, 46.0);
+                    (Vec3::new(c.target_x, c.target_y, c.target_z), c.yaw, c.pitch, c.distance)
+                };
+                apply_camera_transform(w, target, yaw, pitch, dist);
+                return true;
+            }
+        }
+        _ => {}
+    }
+    false
+}
+
+fn step_brush(w: &mut World, input: &Input) -> bool {
+    let dt = w.dt();
+    let viewport = input.viewport();
+    let orbit_busy = {
+        let c = w.resource::<OrbitCamera>();
+        c.dragging_orbit || c.two_finger_active
+    };
+
+    // Update hover raycast.
+    let hover_hit = input
+        .pointer()
+        .and_then(|p| screen_ray(w, viewport, p.position))
+        .and_then(|(o, d)| w.resource::<GladeState>().terrain.raycast(o, d));
+
+    {
+        let mut g = w.resource_mut::<GladeState>();
+        if let Some(hit) = hover_hit {
+            g.brush.hover_valid = true;
+            g.brush.hover_xz = [hit.x, hit.z];
+            g.brush.hover_y = hit.y;
+        } else {
+            g.brush.hover_valid = false;
+        }
+    }
+
+    if orbit_busy {
+        w.resource_mut::<GladeState>().brush.active = false;
+        return false;
+    }
+
+    let mut dirty = false;
+
+    // Handle pointer Down / Up edges.
+    for edge in input.pointer_events() {
+        match edge.phase {
+            PointerPhase::Down => {
+                // Ignore if multiple touches are active (two-finger orbit/pinch).
+                if input.pointers().iter().filter(|p| p.down).count() > 1 {
+                    continue;
+                }
+                if let Some((o, d)) = screen_ray(w, viewport, edge.position) {
+                    let hit = w.resource::<GladeState>().terrain.raycast(o, d);
+                    if let Some(hit) = hit {
+                        let mut g = w.resource_mut::<GladeState>();
+                        g.push_undo();
+                        g.brush.active = true;
+                        g.brush.pointer_id = edge.id;
+                        g.brush.anchor_xz = [hit.x, hit.z];
+                        g.brush.anchor_y = hit.y;
+                        g.brush.last_xz = [hit.x, hit.z];
+                        g.brush.hold_s = 0.0;
+                        g.brush.target_id = 0;
+                        dirty = true;
+                    }
+                }
+            }
+            PointerPhase::Up | PointerPhase::Cancel => {
+                let mut g = w.resource_mut::<GladeState>();
+                if g.brush.active && g.brush.pointer_id == edge.id {
+                    g.brush.active = false;
+                    g.brush.target_id = 0;
+                    dirty = true;
+                }
+            }
+            PointerPhase::Move => {}
+        }
+    }
+
+    // Verify contact is still down (survives pauses cleanly).
+    let active_pointer_id = {
+        let g = w.resource::<GladeState>();
+        if g.brush.active {
+            Some(g.brush.pointer_id)
+        } else {
+            None
+        }
+    };
+
+    if let Some(pid) = active_pointer_id {
+        let contact = input.pointers().iter().find(|p| p.id == pid && p.down).copied();
+        if let Some(contact) = contact {
+            if let Some((o, d)) = screen_ray(w, viewport, contact.position) {
+                let (tool, anchor_y) = {
+                    let g = w.resource::<GladeState>();
+                    (g.tool, g.brush.anchor_y)
+                };
+                // Keep vertical Raise/Lower anchored to the press elevation plane so
+                // holding still sculpts straight up/down instead of creeping toward the camera.
+                let hit_xz = if matches!(tool, Tool::Raise | Tool::Lower) && d.y.abs() > 1e-4 {
+                    let t = (anchor_y - o.y) / d.y;
+                    if t > 0.0 && t < 140.0 {
+                        let p = o + d * t;
+                        if p.x.abs() <= WORLD_HALF && p.z.abs() <= WORLD_HALF {
+                            Some([p.x, p.z])
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    w.resource::<GladeState>()
+                        .terrain
+                        .raycast(o, d)
+                        .map(|h| [h.x, h.z])
+                };
+                if let Some(curr_xz) = hit_xz {
+                    let mut g = w.resource_mut::<GladeState>();
+                    let prev_xz = g.brush.last_xz;
+                    g.brush.hold_s += dt;
+                    g.brush.last_xz = curr_xz;
+                    let radius = tool.brush_radius();
+                    let changed = match tool {
+                        Tool::Raise => g.terrain.sculpt(curr_xz[0], curr_xz[1], radius, 2.35, dt),
+                        Tool::Lower => g.terrain.sculpt(curr_xz[0], curr_xz[1], radius, -2.35, dt),
+                        Tool::Path => g.terrain.paint_path_segment(prev_xz, curr_xz, radius, false),
+                        Tool::Erase => g.terrain.paint_path_segment(prev_xz, curr_xz, radius * 1.1, true),
+                        _ => false,
+                    };
+                    if changed {
+                        let buildings = g.buildings.clone();
+                        let walls = g.walls.clone();
+                        g.terrain.recompute_clear_mask(&buildings, &walls);
+                        g.terrain_rev += 1;
+                        dirty = true;
+                    }
+                }
+            }
+        } else {
+            w.resource_mut::<GladeState>().brush.active = false;
+            dirty = true;
+        }
+    }
+
+    dirty
+}
+
+pub fn apply_atmosphere(w: &mut World, tod: TimeOfDay) {
+    let (zenith, horizon, ground, fog_col, fog_density, sun_col, sun_lux, fill_col, fill_lux, exposure, ambient) =
+        match tod {
+            TimeOfDay::Morning => (
+                Color::hex("#5d9ee8"),
+                Color::hex("#d5ecfa"),
+                Color::hex("#6b8c58"),
+                Color::hex("#cde4f2"),
+                0.0065,
+                [1.0, 0.96, 0.88],
+                5.4,
+                [0.62, 0.78, 1.0],
+                1.05,
+                1.05,
+                0.95,
+            ),
+            TimeOfDay::GoldenHour => (
+                Color::hex("#4f87cc"),
+                Color::hex("#f7d5a8"),
+                Color::hex("#687b4b"),
+                Color::hex("#ebd2b4"),
+                0.0072,
+                [1.0, 0.83, 0.56],
+                5.8,
+                [0.52, 0.68, 0.96],
+                0.95,
+                1.02,
+                0.92,
+            ),
+            TimeOfDay::Sunset => (
+                Color::hex("#3b447c"),
+                Color::hex("#f39874"),
+                Color::hex("#4f4642"),
+                Color::hex("#dfa28d"),
+                0.0085,
+                [1.0, 0.58, 0.34],
+                4.8,
+                [0.55, 0.45, 0.78],
+                0.85,
+                1.08,
+                0.85,
+            ),
+            TimeOfDay::Twilight => (
+                Color::hex("#182144"),
+                Color::hex("#49537e"),
+                Color::hex("#222b2e"),
+                Color::hex("#363f66"),
+                0.0095,
+                [0.58, 0.72, 1.0],
+                2.1,
+                [0.32, 0.38, 0.65],
+                0.55,
+                1.18,
+                0.68,
+            ),
+        };
+
+    w.insert_resource(Environment {
+        zenith: zenith.into(),
+        horizon: horizon.into(),
+        ground: ground.into(),
+        ambient,
+        exposure,
+        fog: Some(Fog {
+            color: Some(fog_col),
+            ..Fog::new(fog_density, 0.09)
+        }),
+        bloom: Some(Bloom {
+            threshold: 1.05,
+            intensity: 0.22,
+            radius: 1.6,
+        }),
+        ..Environment::default()
     });
+
+    let sun_pos = tod.sun_pos();
+    if let Some(mut sun_t) = w.get_mut::<Transform>("sun") {
+        *sun_t = Transform::at(sun_pos.x, sun_pos.y, sun_pos.z).looking_at(Vec3::ZERO, Vec3::Y);
+    }
+    if let Some(mut sun_l) = w.get_mut::<DirectionalLight>("sun") {
+        sun_l.color = sun_col;
+        sun_l.illuminance = sun_lux;
+    }
+
+    let fill_pos = Vec3::new(-sun_pos.x * 0.7, 14.0, -sun_pos.z * 0.7);
+    if let Some(mut fill_t) = w.get_mut::<Transform>("fill") {
+        *fill_t = Transform::at(fill_pos.x, fill_pos.y, fill_pos.z).looking_at(Vec3::ZERO, Vec3::Y);
+    }
+    if let Some(mut fill_l) = w.get_mut::<DirectionalLight>("fill") {
+        fill_l.color = fill_col;
+        fill_l.illuminance = fill_lux;
+    }
+}
+
+pub fn publish_hud(w: &mut World) {
+    let hud = {
+        let g = w.resource::<GladeState>();
+        let fences = g.walls.iter().filter(|c| c.is_fence).count() as u32;
+        let walls = g.walls.iter().filter(|c| !c.is_fence).count() as u32;
+        GladeHud {
+            tool: g.tool.as_str().into(),
+            material: g.material.as_str().into(),
+            roof: g.roof.as_str().into(),
+            round: g.round_building,
+            time_of_day: g.time_of_day.as_str().into(),
+            time_label: g.time_of_day.label().into(),
+            buildings: g.buildings.len() as u32,
+            walls,
+            fences,
+            trees: g.trees.len() as u32,
+            arches: g.arch_count,
+            doors: g.door_count,
+            can_undo: !g.undo_stack.is_empty(),
+            can_redo: !g.redo_stack.is_empty(),
+            brush_height: g.brush.hover_y,
+            hint: g.tool.hint().into(),
+        }
+    };
+    w.publish("tool", hud.tool);
+    w.publish("material", hud.material);
+    w.publish("roof", hud.roof);
+    w.publish("round", hud.round);
+    w.publish("time_of_day", hud.time_of_day);
+    w.publish("time_label", hud.time_label);
+    w.publish("buildings", hud.buildings);
+    w.publish("walls", hud.walls);
+    w.publish("fences", hud.fences);
+    w.publish("trees", hud.trees);
+    w.publish("arches", hud.arches);
+    w.publish("doors", hud.doors);
+    w.publish("can_undo", hud.can_undo);
+    w.publish("can_redo", hud.can_redo);
+    w.publish("brush_height", hud.brush_height);
+    w.publish("hint", hud.hint);
 }

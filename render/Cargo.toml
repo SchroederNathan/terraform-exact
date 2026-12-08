@@ -1,6 +1,5 @@
-# Render hooks (app.json game.render): what the GPU module draws beyond the
-# engine's frame. Only the GPU shell links this crate; the simulation never does.
-# ../.shells is generated: `bun exact.mjs shells` writes it, as any bake does.
+# Render hooks (app.json game.render): volumetric clouds, GPU-displaced terrain,
+# wind-blown dense grass blades, and sunlit foliage canopies.
 [package]
 name = "terraform-exact-render"
 version = "0.1.0"
@@ -11,6 +10,7 @@ workspace = "../.shells"
 [dependencies]
 exact-game-render.workspace = true
 exact-gpu.workspace = true
+terraform-exact-logic = { path = "../logic" }
 
 [build-dependencies]
 exact-gpu-reflect.workspace = true

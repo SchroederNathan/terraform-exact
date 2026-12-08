@@ -1,4 +1,6 @@
 {
+  "title": "Gladecraft",
+  "bundleId": "com.schroedernathan.gladecraft",
   "game": {
     "assets": true,
     "render": {
@@ -10,6 +12,17 @@
   "gpu": {
     "shaderRoots": [
       "render/shaders"
-    ]
+    ],
+    "shaderPreludes": {
+      "terrain_forward": [
+        "exact-game-render:material",
+        "exact-game-render:material_shadows",
+        "render/wgsl/field.wgsl"
+      ],
+      "terrain_shadow": [
+        "exact-game-render:material",
+        "render/wgsl/field.wgsl"
+      ]
+    }
   }
 }
