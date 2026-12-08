@@ -1,4 +1,5 @@
 pub mod camera;
+pub mod grass;
 pub mod terrain;
 pub mod types;
 
@@ -126,11 +127,12 @@ impl Game for TerraformExact {
         // Presentation carrier entity for render hooks.
         w.spawn_named("atmosphere", Transform::default());
 
-        // Base GPU-displaced terrain grid.
+        // Base GPU-displaced terrain grid and dense instanced meadow grass field.
         let terrain_mesh = w
             .generated_model("terrain.model", build_terrain_model())
             .expect("terrain model");
         w.spawn_named("terrain", (Transform::default(), terrain_mesh));
+        grass::spawn_grass_field(w);
 
         // Camera & Sun / Fill lights.
         w.spawn_named("camera", (Transform::default(), Camera::default()));

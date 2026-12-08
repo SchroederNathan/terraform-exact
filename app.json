@@ -14,12 +14,24 @@
       "render/shaders"
     ],
     "shaderPreludes": {
+      "sky_clouds": [
+        "exact-game-render:frame"
+      ],
       "terrain_forward": [
         "exact-game-render:material",
         "exact-game-render:material_shadows",
         "render/wgsl/field.wgsl"
       ],
       "terrain_shadow": [
+        "exact-game-render:material",
+        "render/wgsl/field.wgsl"
+      ],
+      "grass_forward": [
+        "exact-game-render:material",
+        "exact-game-render:material_shadows",
+        "render/wgsl/field.wgsl"
+      ],
+      "grass_shadow": [
         "exact-game-render:material",
         "render/wgsl/field.wgsl"
       ]
