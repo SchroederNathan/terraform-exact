@@ -1,0 +1,14 @@
+{
+  "name": "terraform-exact",
+  "private": true,
+  "scripts": {
+    "build": "bun exact.mjs web-build --out dist",
+    "check": "bun run exact2:check && bun exact.mjs check && bun exact.mjs contract build app.contract --json --errors-only",
+    "test:rust": "bun exact.mjs test-rust",
+    "test:web": "bun exact.mjs test web",
+    "textures": "bun tools/generate-textures.mjs",
+    "exact2:check": "bun scripts/check-exact2.mjs",
+    "exact2:pin": "bun scripts/pin-exact2.mjs"
+  },
+  "dependencies": {}
+}

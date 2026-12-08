@@ -1,0 +1,9 @@
+{
+  "game": "terraform-exact",
+  "ticks": {},
+  "saves": {},
+  "hosts": [],
+  "generated": "bun game/prove.mjs terraform-exact",
+  "at": "unverified",
+  "help": "First baseline: bun game/prove.mjs terraform-exact; changed golden: add --repin. Empty pins fail ordinary proofs."
+}

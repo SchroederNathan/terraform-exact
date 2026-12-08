@@ -1,0 +1,15 @@
+{
+  "game": {
+    "assets": true,
+    "render": {
+      "crate": "terraform-exact-render",
+      "hooks": "Passes",
+      "shaders": "shaders::SHADERS"
+    }
+  },
+  "gpu": {
+    "shaderRoots": [
+      "render/shaders"
+    ]
+  }
+}
