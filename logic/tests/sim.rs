@@ -1,4 +1,6 @@
 use exact_game::{InputEvent, PointerPhase, Sim, Vec2};
+use terraform_exact_logic::architecture::build_structures_model;
+use terraform_exact_logic::reformation::reform_glade;
 use terraform_exact_logic::{GladeState, Options, TerraformExact, Tool, WATER_LEVEL};
 
 fn start() -> Sim<TerraformExact> {
@@ -11,6 +13,8 @@ fn start() -> Sim<TerraformExact> {
 #[test]
 fn holding_raise_and_lower_sculpts_terrain_and_undo_reverts() {
     let mut sim = start();
+    sim.post("clear");
+    sim.run(50.0);
     sim.post("tool raise");
     sim.run(50.0);
     assert_eq!(sim.world().resource::<GladeState>().tool, Tool::Raise);
@@ -56,7 +60,6 @@ fn holding_raise_and_lower_sculpts_terrain_and_undo_reverts() {
         "expected undo to restore height: before={before_h}, undone={undone_h}"
     );
 
-    // Lower below water level creates a pond basin and clears grass there.
     sim.post("tool lower");
     sim.run(50.0);
     sim.input(InputEvent::Pointer {
@@ -93,15 +96,108 @@ fn holding_raise_and_lower_sculpts_terrain_and_undo_reverts() {
 }
 
 #[test]
-fn starter_pond_and_path_clear_grass_mask() {
+fn starter_glade_reforms_arches_gates_lean_to_roof_and_valid_model() {
     let sim = start();
     let g = sim.world().resource::<GladeState>();
-    let pond_h = g.terrain.height_at(5.2, 4.4);
+    let reformed = reform_glade(&g);
+
+    // Starter glade has 3 buildings, a stone wall crossing a path (archway) and fence crossing a path (garden gate).
+    assert_eq!(reformed.buildings.len(), 3);
     assert!(
-        pond_h < WATER_LEVEL,
-        "starter pond should dip below water level: {pond_h}"
+        reformed.arch_count >= 2,
+        "expected vaulted stone archway + wooden garden gate where wall/fence cross paths, got {}",
+        reformed.arch_count
     );
-    assert!(g.terrain.clear_at(5.2, 4.4) < 0.05);
-    assert!(g.terrain.path_at(1.2, 1.8) > 0.6);
-    assert!(g.terrain.clear_at(1.2, 1.8) < 0.3);
+    assert!(
+        reformed.door_count >= 2,
+        "expected automatic doors on exterior cottages, got {}",
+        reformed.door_count
+    );
+
+    // The lower brick wing (index 1) touching the taller plaster cottage (index 0) must reform into a lean-to roof!
+    assert!(
+        reformed.buildings[1].lean_to_face.is_some(),
+        "expected attached lower wing to reform into a tucked lean-to roof against the taller cottage"
+    );
+
+    // The procedural PBR architecture model must validate cleanly with all textures and geometry!
+    let model = build_structures_model(&g, &reformed).expect("reformed structures model");
+    model.validate().expect("architecture model must pass Exact validation");
+}
+
+#[test]
+fn holding_building_on_land_grows_it_and_reforms_connected_neighbor() {
+    let mut sim = start();
+    sim.post("clear");
+    sim.run(50.0);
+    sim.post("tool building");
+    sim.run(50.0);
+
+    // Place a short first cottage by holding briefly at center.
+    sim.input(InputEvent::Pointer {
+        id: 10,
+        phase: PointerPhase::Down,
+        x: 640.0,
+        y: 360.0,
+        dx: 0.0,
+        dy: 0.0,
+        buttons: 1,
+        at_ms: sim.world().tick() as f64 * (1000.0 / 60.0),
+        player: 0,
+    });
+    sim.run(350.0);
+    sim.input(InputEvent::Pointer {
+        id: 10,
+        phase: PointerPhase::Up,
+        x: 640.0,
+        y: 360.0,
+        dx: 0.0,
+        dy: 0.0,
+        buttons: 0,
+        at_ms: sim.world().tick() as f64 * (1000.0 / 60.0),
+        player: 0,
+    });
+    sim.run(50.0);
+
+    let first_h = sim.world().resource::<GladeState>().buildings[0].height;
+    assert!(first_h > 1.4, "holding building should raise it upward: {first_h}");
+
+    // Place a taller second building right beside it by holding longer!
+    sim.input(InputEvent::Pointer {
+        id: 11,
+        phase: PointerPhase::Down,
+        x: 725.0,
+        y: 360.0,
+        dx: 0.0,
+        dy: 0.0,
+        buttons: 1,
+        at_ms: sim.world().tick() as f64 * (1000.0 / 60.0),
+        player: 0,
+    });
+    sim.run(1500.0);
+    sim.input(InputEvent::Pointer {
+        id: 11,
+        phase: PointerPhase::Up,
+        x: 725.0,
+        y: 360.0,
+        dx: 0.0,
+        dy: 0.0,
+        buttons: 0,
+        at_ms: sim.world().tick() as f64 * (1000.0 / 60.0),
+        player: 0,
+    });
+    sim.run(50.0);
+
+    let g = sim.world().resource::<GladeState>();
+    assert_eq!(g.buildings.len(), 2);
+    assert!(
+        g.buildings[1].height > first_h + 1.5,
+        "longer hold should create a significantly taller tower: first={first_h}, second={}",
+        g.buildings[1].height
+    );
+    let reformed = reform_glade(&g);
+    assert!(
+        reformed.buildings[0].lean_to_face.is_some(),
+        "as the adjacent build rises taller, the connected shorter cottage should automatically reform its roof into a lean-to!"
+    );
 }

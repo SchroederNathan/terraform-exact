@@ -1,13 +1,17 @@
+pub mod architecture;
 pub mod camera;
 pub mod grass;
+pub mod reformation;
 pub mod terrain;
 pub mod types;
 
 use exact_game::*;
 pub use types::*;
 
+use crate::architecture::build_structures_model;
 use crate::camera::{apply_camera_transform, screen_ray, update_camera};
-use crate::terrain::build_terrain_model;
+use crate::reformation::{building_signed_dist, reform_glade};
+use crate::terrain::{build_terrain_model, dist_to_segment};
 
 pub struct TerraformExact;
 
@@ -91,20 +95,10 @@ impl Game for TerraformExact {
             version: SAVE_CONTRACT,
         });
 
-        let mut glade = GladeState {
-            terrain: TerrainField::starter_meadow(),
-            tool: Tool::Raise,
-            material: MaterialKind::Plaster,
-            roof: RoofTint::Terracotta,
-            time_of_day: TimeOfDay::GoldenHour,
-            terrain_rev: 1,
-            structure_rev: 1,
-            foliage_rev: 1,
-            ..Default::default()
-        };
-        glade.terrain.paint_path_segment([-5.5, 4.5], [1.2, 1.8], 1.1, false);
-        glade.terrain.paint_path_segment([1.2, 1.8], [4.5, -3.8], 1.05, false);
-        glade.terrain.recompute_clear_mask(&glade.buildings, &glade.walls);
+        let mut glade = build_starter_glade();
+        sync_reformation_counts(&mut glade);
+        let init_arch_name = arch_model_name(&glade);
+        let has_arch = !glade.buildings.is_empty() || !glade.walls.is_empty();
 
         let cam = OrbitCamera::default();
         w.insert_resource(glade);
@@ -134,6 +128,16 @@ impl Game for TerraformExact {
         w.spawn_named("terrain", (Transform::default(), terrain_mesh));
         grass::spawn_grass_field(w);
 
+        // Dynamic reformed structures entity (rendered via Present::cosmetic_model).
+        w.spawn_named(
+            "structures",
+            (
+                Transform::default(),
+                Mesh::asset(&init_arch_name),
+                Visible(has_arch),
+            ),
+        );
+
         // Camera & Sun / Fill lights.
         w.spawn_named("camera", (Transform::default(), Camera::default()));
         apply_camera_transform(
@@ -157,15 +161,14 @@ impl Game for TerraformExact {
 
     fn tick(w: &mut World, input: &Input, _: &Options) {
         let mut hud_dirty = false;
+        let mut struct_dirty = false;
 
-        // Handle HUD commands from Contract (`postMessage`).
         for msg in input.messages() {
-            if handle_command(w, msg) {
-                hud_dirty = true;
-            }
+            let (h, s) = handle_command(w, msg);
+            hud_dirty |= h;
+            struct_dirty |= s;
         }
 
-        // Keyboard tool shortcuts.
         let key_tools = [
             ("tool_1", Tool::Building),
             ("tool_2", Tool::Wall),
@@ -185,29 +188,32 @@ impl Game for TerraformExact {
         if input.pressed("undo") {
             let undone = w.resource_mut::<GladeState>().undo();
             if undone {
-                let buildings = w.resource::<GladeState>().buildings.clone();
-                let walls = w.resource::<GladeState>().walls.clone();
-                w.resource_mut::<GladeState>()
-                    .terrain
-                    .recompute_clear_mask(&buildings, &walls);
+                reconcile_glade_after_edit(w);
                 hud_dirty = true;
+                struct_dirty = true;
             }
         }
         if input.pressed("cycle_time") {
             let next = w.resource::<GladeState>().time_of_day.next();
-            w.resource_mut::<GladeState>().time_of_day = next;
+            {
+                let mut g = w.resource_mut::<GladeState>();
+                g.time_of_day = next;
+                g.structure_rev += 1;
+            }
             apply_atmosphere(w, next);
             hud_dirty = true;
+            struct_dirty = true;
         }
 
-        // Camera orbit / pan / zoom.
         update_camera(w, input);
 
-        // Pointer hover & hold-to-sculpt / paint interaction.
-        if step_brush(w, input) {
-            hud_dirty = true;
-        }
+        let (brush_hud, brush_struct) = step_brush(w, input);
+        hud_dirty |= brush_hud;
+        struct_dirty |= brush_struct;
 
+        if struct_dirty {
+            sync_structures_entity(w);
+        }
         if hud_dirty {
             publish_hud(w);
         }
@@ -216,10 +222,9 @@ impl Game for TerraformExact {
     fn present(p: &mut Present<'_>, _: &Options) {
         let t = p.tick() as f32 / Self::HZ as f32;
         let gust = 0.85 + 0.25 * math::sin(t * 0.48) * math::cos(t * 0.23);
-        let Some(atm) = p.named("atmosphere") else {
-            return;
-        };
-        let (mode, bx, bz, br, active, rev) = {
+
+        // Extract immutable snapshot for render hooks & lazy cosmetic architecture build.
+        let (mode, bx, bz, br, active, rev, arch_name, has_arch) = {
             let Some(g) = p.resource::<GladeState>() else {
                 return;
             };
@@ -235,6 +240,7 @@ impl Game for TerraformExact {
             } else {
                 0.0
             };
+            let has_arch = !g.buildings.is_empty() || !g.walls.is_empty();
             (
                 g.time_of_day.mode_id(),
                 bx,
@@ -242,95 +248,301 @@ impl Game for TerraformExact {
                 g.tool.brush_radius(),
                 active,
                 g.terrain_rev,
+                arch_model_name(&g),
+                has_arch,
             )
         };
-        p.insert(
-            atm,
-            GladeRenderData {
-                wind_time: t,
-                wind_strength: gust,
-                time_mode: mode,
-                cloud_coverage: 0.56,
-                brush_x: bx,
-                brush_z: bz,
-                brush_radius: br,
-                brush_active: active,
-                terrain_rev: rev,
-            },
-        );
+
+        if let Some(atm) = p.named("atmosphere") {
+            p.insert(
+                atm,
+                GladeRenderData {
+                    wind_time: t,
+                    wind_strength: gust,
+                    time_mode: mode,
+                    cloud_coverage: 0.56,
+                    brush_x: bx,
+                    brush_z: bz,
+                    brush_radius: br,
+                    brush_active: active,
+                    terrain_rev: rev,
+                },
+            );
+        }
+
+        if has_arch {
+            // Only runs closure when `arch_name` is not yet resident (i.e. on real edits).
+            let state_clone = p.resource::<GladeState>().map(|r| r.clone());
+            if let Some(state) = state_clone {
+                let _ = p.cosmetic_model(&arch_name, || {
+                    let reformed = reform_glade(&state);
+                    build_structures_model(&state, &reformed).unwrap_or_else(empty_placeholder_model)
+                });
+            }
+        }
     }
 }
 
-fn handle_command(w: &mut World, msg: &str) -> bool {
+fn arch_model_name(g: &GladeState) -> String {
+    format!("glade-arch-{}-{}.model", g.structure_rev, g.time_of_day.as_str())
+}
+
+fn empty_placeholder_model() -> asset::Model {
+    let mesh = asset::MeshData {
+        positions: vec![0.0, -50.0, 0.0, 0.01, -50.0, 0.0, 0.0, -50.0, 0.01],
+        normals: vec![0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0],
+        uvs: vec![0.0, 0.0, 1.0, 0.0, 0.0, 1.0],
+        colors: vec![1.0; 12],
+        indices: vec![0, 1, 2],
+        bounds: [-0.1, -50.1, -0.1, 0.1, -49.9, 0.1],
+        ..Default::default()
+    };
+    asset::Model {
+        bounds: mesh.bounds,
+        meshes: vec![mesh],
+        materials: vec![asset::MaterialData::default()],
+        nodes: vec![asset::Node {
+            mesh: Some(0),
+            ..Default::default()
+        }],
+        ..Default::default()
+    }
+}
+
+fn sync_reformation_counts(g: &mut GladeState) {
+    let reformed = reform_glade(g);
+    g.arch_count = reformed.arch_count;
+    g.door_count = reformed.door_count;
+    g.turret_count = reformed.turret_count;
+}
+
+fn reconcile_glade_after_edit(w: &mut World) {
+    let mut g = w.resource_mut::<GladeState>();
+    let buildings = g.buildings.clone();
+    let walls = g.walls.clone();
+    g.terrain.recompute_clear_mask(&buildings, &walls);
+    sync_reformation_counts(&mut g);
+    g.terrain_rev += 1;
+    g.structure_rev += 1;
+}
+
+fn sync_structures_entity(w: &mut World) {
+    let (name, has_arch) = {
+        let g = w.resource::<GladeState>();
+        (
+            arch_model_name(&g),
+            !g.buildings.is_empty() || !g.walls.is_empty(),
+        )
+    };
+    if let Some(mut mesh) = w.get_mut::<Mesh>("structures") {
+        *mesh = Mesh::asset(&name);
+    }
+    if let Some(mut vis) = w.get_mut::<Visible>("structures") {
+        vis.0 = has_arch;
+    }
+}
+
+/// Builds the pre-crafted storybook starter glade with a cottage, attached lean-to wing,
+/// round mossy turret, winding cobblestone path, vaulted archway, garden fence gate, and pond.
+pub fn build_starter_glade() -> GladeState {
+    let mut g = GladeState {
+        terrain: TerrainField::starter_meadow(),
+        tool: Tool::Building,
+        material: MaterialKind::Plaster,
+        roof: RoofTint::Terracotta,
+        time_of_day: TimeOfDay::GoldenHour,
+        terrain_rev: 1,
+        structure_rev: 1,
+        foliage_rev: 1,
+        ..Default::default()
+    };
+
+    // Winding cobblestone lane leading from the meadow through the stone archway to the cottage door and pond!
+    let path_pts: [[f32; 2]; 5] = [
+        [-9.2, 6.4],
+        [-4.5, 4.2],
+        [-0.4, 2.2],
+        [2.6, -0.4],
+        [5.8, -4.6],
+    ];
+    for seg in path_pts.windows(2) {
+        g.terrain.paint_path_segment(seg[0], seg[1], 1.05, false);
+    }
+    // Branch path down to the pond edge.
+    g.terrain.paint_path_segment([-0.4, 2.2], [2.4, 3.6], 0.85, false);
+
+    // 1. Main two-story storybook half-timbered plaster cottage on the central knoll.
+    let id1 = g.alloc_id();
+    let h1 = g.terrain.height_at(-2.8, -1.8);
+    g.buildings.push(Building {
+        id: id1,
+        x: -2.8,
+        z: -1.8,
+        half_w: 2.35,
+        half_d: 1.85,
+        height: 3.4,
+        base_y: h1,
+        yaw: 0.14,
+        round: false,
+        material: MaterialKind::Plaster,
+        roof: RoofTint::Terracotta,
+        roof_pitch: 0.88,
+    });
+
+    // 2. Cozy lower stone side wing attached to the east face -> automatically reforms into a tucked lean-to roof!
+    let id2 = g.alloc_id();
+    let h2 = g.terrain.height_at(0.45, -1.4);
+    g.buildings.push(Building {
+        id: id2,
+        x: 0.45,
+        z: -1.4,
+        half_w: 1.45,
+        half_d: 1.35,
+        height: 2.15,
+        base_y: h2,
+        yaw: 0.14,
+        round: false,
+        material: MaterialKind::Brick,
+        roof: RoofTint::Slate,
+        roof_pitch: 0.85,
+    });
+
+    // 3. Tall round mossy watchtower turret tucked at the northwest corner of the cottage!
+    let id3 = g.alloc_id();
+    let h3 = g.terrain.height_at(-5.15, -3.35);
+    g.buildings.push(Building {
+        id: id3,
+        x: -5.15,
+        z: -3.35,
+        half_w: 1.35,
+        half_d: 1.35,
+        height: 4.85,
+        base_y: h3,
+        yaw: 0.0,
+        round: true,
+        material: MaterialKind::MossStone,
+        roof: RoofTint::Sage,
+        roof_pitch: 1.15,
+    });
+
+    // 4. Curved medieval stone courtyard wall sweeping across the cobblestone lane -> automatically carves a vaulted Stone Archway!
+    let id4 = g.alloc_id();
+    g.walls.push(WallChain {
+        id: id4,
+        points: vec![
+            [-6.6, -2.0],
+            [-6.4, 1.5],
+            [-4.6, 3.8],
+            [-2.2, 4.9],
+            [0.8, 5.1],
+        ],
+        height: 2.15,
+        material: MaterialKind::Stone,
+        is_fence: false,
+    });
+
+    // 5. Charming oak garden fence meandering near the pond & crossing the side lane -> automatically sprouts a wooden Garden Arbor Gate!
+    let id5 = g.alloc_id();
+    g.walls.push(WallChain {
+        id: id5,
+        points: vec![
+            [1.6, 0.9],
+            [2.4, 2.8],
+            [3.2, 5.2],
+            [5.8, 6.8],
+        ],
+        height: 0.92,
+        material: MaterialKind::Plaster,
+        is_fence: true,
+    });
+
+    let buildings = g.buildings.clone();
+    let walls = g.walls.clone();
+    g.terrain.recompute_clear_mask(&buildings, &walls);
+    g
+}
+
+fn handle_command(w: &mut World, msg: &str) -> (bool, bool) {
     let mut parts = msg.split_whitespace();
     let Some(cmd) = parts.next() else {
-        return false;
+        return (false, false);
     };
     match cmd {
         "tool" => {
             if let Some(t) = parts.next().and_then(Tool::parse) {
                 w.resource_mut::<GladeState>().tool = t;
-                return true;
+                return (true, false);
             }
         }
         "material" => {
             if let Some(m) = parts.next().and_then(MaterialKind::parse) {
                 w.resource_mut::<GladeState>().material = m;
-                return true;
+                return (true, false);
             }
         }
         "roof" => {
             if let Some(r) = parts.next().and_then(RoofTint::parse) {
                 w.resource_mut::<GladeState>().roof = r;
-                return true;
+                return (true, false);
             }
         }
         "toggle_round" => {
             let mut g = w.resource_mut::<GladeState>();
             g.round_building = !g.round_building;
-            return true;
+            return (true, false);
         }
         "time" => {
             let next = match parts.next().and_then(TimeOfDay::parse) {
                 Some(explicit) => explicit,
                 None => w.resource::<GladeState>().time_of_day.next(),
             };
-            w.resource_mut::<GladeState>().time_of_day = next;
+            {
+                let mut g = w.resource_mut::<GladeState>();
+                g.time_of_day = next;
+                g.structure_rev += 1;
+            }
             apply_atmosphere(w, next);
-            return true;
+            return (true, true);
         }
         "undo" => {
             if w.resource_mut::<GladeState>().undo() {
-                let buildings = w.resource::<GladeState>().buildings.clone();
-                let walls = w.resource::<GladeState>().walls.clone();
-                w.resource_mut::<GladeState>()
-                    .terrain
-                    .recompute_clear_mask(&buildings, &walls);
-                return true;
+                reconcile_glade_after_edit(w);
+                return (true, true);
             }
         }
         "redo" => {
             if w.resource_mut::<GladeState>().redo() {
-                let buildings = w.resource::<GladeState>().buildings.clone();
-                let walls = w.resource::<GladeState>().walls.clone();
-                w.resource_mut::<GladeState>()
-                    .terrain
-                    .recompute_clear_mask(&buildings, &walls);
-                return true;
+                reconcile_glade_after_edit(w);
+                return (true, true);
             }
         }
         "clear" => {
-            let mut g = w.resource_mut::<GladeState>();
-            g.push_undo();
-            g.terrain = TerrainField::flat();
-            g.buildings.clear();
-            g.walls.clear();
-            g.trees.clear();
-            g.terrain.recompute_clear_mask(&[], &[]);
-            g.terrain_rev += 1;
-            g.structure_rev += 1;
-            g.foliage_rev += 1;
-            return true;
+            {
+                let mut g = w.resource_mut::<GladeState>();
+                g.push_undo();
+                g.terrain = TerrainField::flat();
+                g.buildings.clear();
+                g.walls.clear();
+                g.trees.clear();
+            }
+            reconcile_glade_after_edit(w);
+            return (true, true);
+        }
+        "starter" => {
+            let mut fresh = build_starter_glade();
+            let rev_t = w.resource::<GladeState>().terrain_rev + 1;
+            let rev_s = w.resource::<GladeState>().structure_rev + 1;
+            fresh.terrain_rev = rev_t;
+            fresh.structure_rev = rev_s;
+            sync_reformation_counts(&mut fresh);
+            let tod = fresh.time_of_day;
+            {
+                let mut g = w.resource_mut::<GladeState>();
+                g.push_undo();
+                *g = fresh;
+            }
+            apply_atmosphere(w, tod);
+            return (true, true);
         }
         "orbit" => {
             if let (Some(dyaw), Some(dpitch)) = (
@@ -341,10 +553,15 @@ fn handle_command(w: &mut World, msg: &str) -> bool {
                     let mut c = w.resource_mut::<OrbitCamera>();
                     c.yaw += dyaw;
                     c.pitch = (c.pitch + dpitch).clamp(0.22, 1.28);
-                    (Vec3::new(c.target_x, c.target_y, c.target_z), c.yaw, c.pitch, c.distance)
+                    (
+                        Vec3::new(c.target_x, c.target_y, c.target_z),
+                        c.yaw,
+                        c.pitch,
+                        c.distance,
+                    )
                 };
                 apply_camera_transform(w, target, yaw, pitch, dist);
-                return true;
+                return (true, false);
             }
         }
         "zoom" => {
@@ -352,18 +569,41 @@ fn handle_command(w: &mut World, msg: &str) -> bool {
                 let (target, yaw, pitch, dist) = {
                     let mut c = w.resource_mut::<OrbitCamera>();
                     c.distance = (c.distance + delta).clamp(7.5, 46.0);
-                    (Vec3::new(c.target_x, c.target_y, c.target_z), c.yaw, c.pitch, c.distance)
+                    (
+                        Vec3::new(c.target_x, c.target_y, c.target_z),
+                        c.yaw,
+                        c.pitch,
+                        c.distance,
+                    )
                 };
                 apply_camera_transform(w, target, yaw, pitch, dist);
-                return true;
+                return (true, false);
             }
         }
         _ => {}
     }
-    false
+    (false, false)
 }
 
-fn step_brush(w: &mut World, input: &Input) -> bool {
+fn snap_wall_point(g: &GladeState, pt: [f32; 2], ignore_chain_id: u32) -> [f32; 2] {
+    let mut best = pt;
+    let mut best_d = 1.15_f32;
+    for chain in &g.walls {
+        if chain.id == ignore_chain_id {
+            continue;
+        }
+        for endpoint in chain.points.first().into_iter().chain(chain.points.last()) {
+            let d = math::hypot(endpoint[0] - pt[0], endpoint[1] - pt[1]);
+            if d < best_d {
+                best_d = d;
+                best = *endpoint;
+            }
+        }
+    }
+    best
+}
+
+fn step_brush(w: &mut World, input: &Input) -> (bool, bool) {
     let dt = w.dt();
     let viewport = input.viewport();
     let orbit_busy = {
@@ -371,7 +611,6 @@ fn step_brush(w: &mut World, input: &Input) -> bool {
         c.dragging_orbit || c.two_finger_active
     };
 
-    // Update hover raycast.
     let hover_hit = input
         .pointer()
         .and_then(|p| screen_ray(w, viewport, p.position))
@@ -390,16 +629,16 @@ fn step_brush(w: &mut World, input: &Input) -> bool {
 
     if orbit_busy {
         w.resource_mut::<GladeState>().brush.active = false;
-        return false;
+        return (false, false);
     }
 
-    let mut dirty = false;
+    let mut hud_dirty = false;
+    let mut struct_dirty = false;
 
     // Handle pointer Down / Up edges.
     for edge in input.pointer_events() {
         match edge.phase {
             PointerPhase::Down => {
-                // Ignore if multiple touches are active (two-finger orbit/pinch).
                 if input.pointers().iter().filter(|p| p.down).count() > 1 {
                     continue;
                 }
@@ -415,7 +654,83 @@ fn step_brush(w: &mut World, input: &Input) -> bool {
                         g.brush.last_xz = [hit.x, hit.z];
                         g.brush.hold_s = 0.0;
                         g.brush.target_id = 0;
-                        dirty = true;
+
+                        let active_tool = g.tool;
+                        match active_tool {
+                            Tool::Building => {
+                                // Holding on an existing building raises THAT building and reforms connected neighbors!
+                                if let Some(existing_id) = g
+                                    .buildings
+                                    .iter()
+                                    .find(|b| building_signed_dist(b, hit.x, hit.z) < 0.25)
+                                    .map(|b| b.id)
+                                {
+                                    g.brush.target_id = existing_id;
+                                } else {
+                                    let id = g.alloc_id();
+                                    let round = g.round_building;
+                                    let mat = g.material;
+                                    let roof = g.roof;
+                                    // Slightly align yaw with a touching neighbor building for clean masonry fusion!
+                                    let align_yaw = g
+                                        .buildings
+                                        .iter()
+                                        .find(|b| building_signed_dist(b, hit.x, hit.z) < 2.3)
+                                        .map_or(0.0, |b| b.yaw);
+                                    g.buildings.push(Building {
+                                        id,
+                                        x: hit.x,
+                                        z: hit.z,
+                                        half_w: if round { 1.35 } else { 1.65 },
+                                        half_d: if round { 1.35 } else { 1.45 },
+                                        height: 1.05,
+                                        base_y: hit.y,
+                                        yaw: align_yaw,
+                                        round,
+                                        material: mat,
+                                        roof,
+                                        roof_pitch: if round { 1.15 } else { 0.86 },
+                                    });
+                                    g.brush.target_id = id;
+                                    let buildings = g.buildings.clone();
+                                    let walls = g.walls.clone();
+                                    g.terrain.recompute_clear_mask(&buildings, &walls);
+                                    sync_reformation_counts(&mut g);
+                                    g.terrain_rev += 1;
+                                    g.structure_rev += 1;
+                                    struct_dirty = true;
+                                }
+                            }
+                            Tool::Wall | Tool::Fence => {
+                                let is_fence = g.tool == Tool::Fence;
+                                let id = g.alloc_id();
+                                let mat = g.material;
+                                let start = snap_wall_point(&g, [hit.x, hit.z], id);
+                                g.walls.push(WallChain {
+                                    id,
+                                    points: vec![start, [start[0] + 0.05, start[1] + 0.05]],
+                                    height: if is_fence { 0.78 } else { 1.35 },
+                                    material: mat,
+                                    is_fence,
+                                });
+                                g.brush.target_id = id;
+                                g.brush.last_xz = start;
+                                let buildings = g.buildings.clone();
+                                let walls = g.walls.clone();
+                                g.terrain.recompute_clear_mask(&buildings, &walls);
+                                sync_reformation_counts(&mut g);
+                                g.terrain_rev += 1;
+                                g.structure_rev += 1;
+                                struct_dirty = true;
+                            }
+                            Tool::Erase
+                                if erase_at(&mut g, [hit.x, hit.z], Tool::Erase.brush_radius()) =>
+                            {
+                                struct_dirty = true;
+                            }
+                            _ => {}
+                        }
+                        hud_dirty = true;
                     }
                 }
             }
@@ -424,14 +739,13 @@ fn step_brush(w: &mut World, input: &Input) -> bool {
                 if g.brush.active && g.brush.pointer_id == edge.id {
                     g.brush.active = false;
                     g.brush.target_id = 0;
-                    dirty = true;
+                    hud_dirty = true;
                 }
             }
             PointerPhase::Move => {}
         }
     }
 
-    // Verify contact is still down (survives pauses cleanly).
     let active_pointer_id = {
         let g = w.resource::<GladeState>();
         if g.brush.active {
@@ -449,9 +763,10 @@ fn step_brush(w: &mut World, input: &Input) -> bool {
                     let g = w.resource::<GladeState>();
                     (g.tool, g.brush.anchor_y)
                 };
-                // Keep vertical Raise/Lower anchored to the press elevation plane so
-                // holding still sculpts straight up/down instead of creeping toward the camera.
-                let hit_xz = if matches!(tool, Tool::Raise | Tool::Lower) && d.y.abs() > 1e-4 {
+                // Anchor vertical sculpt/build plane so holding still grows straight upward/downward cleanly.
+                let hit_xz = if matches!(tool, Tool::Raise | Tool::Lower | Tool::Building)
+                    && d.y.abs() > 1e-4
+                {
                     let t = (anchor_y - o.y) / d.y;
                     if t > 0.0 && t < 140.0 {
                         let p = o + d * t;
@@ -469,93 +784,220 @@ fn step_brush(w: &mut World, input: &Input) -> bool {
                         .raycast(o, d)
                         .map(|h| [h.x, h.z])
                 };
+
                 if let Some(curr_xz) = hit_xz {
                     let mut g = w.resource_mut::<GladeState>();
                     let prev_xz = g.brush.last_xz;
+                    let anchor_xz = g.brush.anchor_xz;
+                    let target_id = g.brush.target_id;
                     g.brush.hold_s += dt;
                     g.brush.last_xz = curr_xz;
                     let radius = tool.brush_radius();
-                    let changed = match tool {
-                        Tool::Raise => g.terrain.sculpt(curr_xz[0], curr_xz[1], radius, 2.35, dt),
-                        Tool::Lower => g.terrain.sculpt(curr_xz[0], curr_xz[1], radius, -2.35, dt),
-                        Tool::Path => g.terrain.paint_path_segment(prev_xz, curr_xz, radius, false),
-                        Tool::Erase => g.terrain.paint_path_segment(prev_xz, curr_xz, radius * 1.1, true),
-                        _ => false,
-                    };
-                    if changed {
+
+                    let mut terrain_changed = false;
+                    let mut arch_changed = false;
+
+                    match tool {
+                        Tool::Building => {
+                            if let Some(b) = g.buildings.iter_mut().find(|b| b.id == target_id) {
+                                // Hold on land -> smoothly raise the building height upward!
+                                let old_h = b.height;
+                                b.height = (b.height + 1.85 * dt).clamp(0.95, 7.2);
+                                // Dragging horizontally stretches footprint smoothly!
+                                let drag_dx = curr_xz[0] - anchor_xz[0];
+                                let drag_dz = curr_xz[1] - anchor_xz[1];
+                                let drag_dist = math::hypot(drag_dx, drag_dz);
+                                if drag_dist > 0.45 {
+                                    if b.round {
+                                        b.half_w = (1.35 + (drag_dist - 0.45) * 0.48).clamp(1.15, 2.75);
+                                        b.half_d = b.half_w;
+                                    } else {
+                                        let (s, c) = math::sin_cos(-b.yaw);
+                                        let lx = (drag_dx * c - drag_dz * s).abs();
+                                        let lz = (drag_dx * s + drag_dz * c).abs();
+                                        b.half_w = (1.65 + (lx - 0.45).max(0.0) * 0.55).clamp(1.3, 3.4);
+                                        b.half_d = (1.45 + (lz - 0.45).max(0.0) * 0.55).clamp(1.2, 3.1);
+                                    }
+                                }
+                                if (b.height - old_h).abs() > 1e-4 || drag_dist > 0.45 {
+                                    arch_changed = true;
+                                    terrain_changed = true;
+                                }
+                            }
+                        }
+                        Tool::Wall | Tool::Fence => {
+                            let is_fence = tool == Tool::Fence;
+                            let snapped = snap_wall_point(&g, curr_xz, target_id);
+                            if let Some(chain) = g.walls.iter_mut().find(|c| c.id == target_id) {
+                                let last = *chain.points.last().unwrap_or(&anchor_xz);
+                                let move_dist = math::hypot(snapped[0] - last[0], snapped[1] - last[1]);
+                                if move_dist >= 0.72 {
+                                    chain.points.push(snapped);
+                                    arch_changed = true;
+                                    terrain_changed = true;
+                                } else {
+                                    // Holding stationary raises the wall/fence height smoothly!
+                                    let max_h = if is_fence { 1.48 } else { 3.85 };
+                                    let rate = if is_fence { 0.45 } else { 1.35 };
+                                    let old_h = chain.height;
+                                    chain.height = (chain.height + rate * dt).min(max_h);
+                                    if (chain.height - old_h).abs() > 1e-4 {
+                                        arch_changed = true;
+                                    }
+                                }
+                            }
+                        }
+                        Tool::Path => {
+                            if g.terrain.paint_path_segment(prev_xz, curr_xz, radius, false) {
+                                terrain_changed = true;
+                                // Path retroactively reforms walls into archways, fences into gates, and opens cottage doors!
+                                arch_changed = true;
+                            }
+                        }
+                        Tool::Raise => {
+                            if g.terrain.sculpt(curr_xz[0], curr_xz[1], radius, 2.35, dt) {
+                                terrain_changed = true;
+                                // Re-drape walls/fences and extend building foundations live while terraforming!
+                                arch_changed = !g.buildings.is_empty() || !g.walls.is_empty();
+                            }
+                        }
+                        Tool::Lower => {
+                            if g.terrain.sculpt(curr_xz[0], curr_xz[1], radius, -2.35, dt) {
+                                terrain_changed = true;
+                                arch_changed = !g.buildings.is_empty() || !g.walls.is_empty();
+                            }
+                        }
+                        Tool::Erase => {
+                            if erase_at(&mut g, curr_xz, radius) {
+                                terrain_changed = true;
+                                arch_changed = true;
+                            }
+                        }
+                        Tool::Foliage => {}
+                    }
+
+                    if terrain_changed || arch_changed {
                         let buildings = g.buildings.clone();
                         let walls = g.walls.clone();
                         g.terrain.recompute_clear_mask(&buildings, &walls);
-                        g.terrain_rev += 1;
-                        dirty = true;
+                        sync_reformation_counts(&mut g);
+                        if terrain_changed {
+                            g.terrain_rev += 1;
+                        }
+                        if arch_changed {
+                            g.structure_rev += 1;
+                            struct_dirty = true;
+                        }
+                        hud_dirty = true;
                     }
                 }
             }
         } else {
             w.resource_mut::<GladeState>().brush.active = false;
-            dirty = true;
+            hud_dirty = true;
         }
     }
 
-    dirty
+    (hud_dirty, struct_dirty)
+}
+
+fn erase_at(g: &mut GladeState, pt: [f32; 2], radius: f32) -> bool {
+    let mut changed = false;
+    let before_b = g.buildings.len();
+    g.buildings.retain(|b| building_signed_dist(b, pt[0], pt[1]) > 0.35);
+    if g.buildings.len() != before_b {
+        changed = true;
+    }
+    let before_w = g.walls.len();
+    g.walls.retain(|c| {
+        !c.points
+            .windows(2)
+            .any(|seg| dist_to_segment(pt, seg[0], seg[1]) < radius * 0.72)
+    });
+    if g.walls.len() != before_w {
+        changed = true;
+    }
+    if g.terrain.paint_path_segment(pt, pt, radius * 1.1, true) {
+        changed = true;
+    }
+    if changed {
+        let buildings = g.buildings.clone();
+        let walls = g.walls.clone();
+        g.terrain.recompute_clear_mask(&buildings, &walls);
+        sync_reformation_counts(g);
+        g.terrain_rev += 1;
+        g.structure_rev += 1;
+    }
+    changed
 }
 
 pub fn apply_atmosphere(w: &mut World, tod: TimeOfDay) {
-    let (zenith, horizon, ground, fog_col, fog_density, sun_col, sun_lux, fill_col, fill_lux, exposure, ambient) =
-        match tod {
-            TimeOfDay::Morning => (
-                Color::hex("#5d9ee8"),
-                Color::hex("#d5ecfa"),
-                Color::hex("#6b8c58"),
-                Color::hex("#cde4f2"),
-                0.0065,
-                [1.0, 0.96, 0.88],
-                5.4,
-                [0.62, 0.78, 1.0],
-                1.05,
-                1.05,
-                0.95,
-            ),
-            TimeOfDay::GoldenHour => (
-                Color::hex("#4f87cc"),
-                Color::hex("#f7d5a8"),
-                Color::hex("#687b4b"),
-                Color::hex("#ebd2b4"),
-                0.0072,
-                [1.0, 0.83, 0.56],
-                5.8,
-                [0.52, 0.68, 0.96],
-                0.95,
-                1.02,
-                0.92,
-            ),
-            TimeOfDay::Sunset => (
-                Color::hex("#3b447c"),
-                Color::hex("#f39874"),
-                Color::hex("#4f4642"),
-                Color::hex("#dfa28d"),
-                0.0085,
-                [1.0, 0.58, 0.34],
-                4.8,
-                [0.55, 0.45, 0.78],
-                0.85,
-                1.08,
-                0.85,
-            ),
-            TimeOfDay::Twilight => (
-                Color::hex("#182144"),
-                Color::hex("#49537e"),
-                Color::hex("#222b2e"),
-                Color::hex("#363f66"),
-                0.0095,
-                [0.58, 0.72, 1.0],
-                2.1,
-                [0.32, 0.38, 0.65],
-                0.55,
-                1.18,
-                0.68,
-            ),
-        };
+    let (
+        zenith,
+        horizon,
+        ground,
+        fog_col,
+        fog_density,
+        sun_col,
+        sun_lux,
+        fill_col,
+        fill_lux,
+        exposure,
+        ambient,
+    ) = match tod {
+        TimeOfDay::Morning => (
+            Color::hex("#5d9ee8"),
+            Color::hex("#d5ecfa"),
+            Color::hex("#6b8c58"),
+            Color::hex("#cde4f2"),
+            0.0065,
+            [1.0, 0.96, 0.88],
+            5.4,
+            [0.62, 0.78, 1.0],
+            1.05,
+            1.05,
+            0.95,
+        ),
+        TimeOfDay::GoldenHour => (
+            Color::hex("#4f87cc"),
+            Color::hex("#f7d5a8"),
+            Color::hex("#687b4b"),
+            Color::hex("#ebd2b4"),
+            0.0072,
+            [1.0, 0.83, 0.56],
+            5.8,
+            [0.52, 0.68, 0.96],
+            0.95,
+            1.02,
+            0.92,
+        ),
+        TimeOfDay::Sunset => (
+            Color::hex("#3b447c"),
+            Color::hex("#f39874"),
+            Color::hex("#4f4642"),
+            Color::hex("#dfa28d"),
+            0.0085,
+            [1.0, 0.58, 0.34],
+            4.8,
+            [0.55, 0.45, 0.78],
+            0.85,
+            1.08,
+            0.85,
+        ),
+        TimeOfDay::Twilight => (
+            Color::hex("#182144"),
+            Color::hex("#49537e"),
+            Color::hex("#222b2e"),
+            Color::hex("#363f66"),
+            0.0095,
+            [0.58, 0.72, 1.0],
+            2.1,
+            [0.32, 0.38, 0.65],
+            0.55,
+            1.18,
+            0.68,
+        ),
+    };
 
     w.insert_resource(Environment {
         zenith: zenith.into(),
