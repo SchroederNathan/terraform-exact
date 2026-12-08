@@ -1,15 +1,18 @@
 pub mod architecture;
 pub mod camera;
+pub mod foliage;
 pub mod grass;
 pub mod reformation;
 pub mod terrain;
 pub mod types;
 
+use exact_game::emitter::{Shape, WorldSpace};
 use exact_game::*;
 pub use types::*;
 
 use crate::architecture::build_structures_model;
 use crate::camera::{apply_camera_transform, screen_ray, update_camera};
+use crate::foliage::{build_foliage_model, clear_colliding_trees, populate_starter_foliage};
 use crate::reformation::{building_signed_dist, reform_glade};
 use crate::terrain::{build_terrain_model, dist_to_segment};
 
@@ -98,6 +101,7 @@ impl Game for TerraformExact {
         let mut glade = build_starter_glade();
         sync_reformation_counts(&mut glade);
         let init_arch_name = arch_model_name(&glade);
+        let init_foliage_name = foliage_model_name(&glade);
         let has_arch = !glade.buildings.is_empty() || !glade.walls.is_empty();
 
         let cam = OrbitCamera::default();
@@ -128,13 +132,67 @@ impl Game for TerraformExact {
         w.spawn_named("terrain", (Transform::default(), terrain_mesh));
         grass::spawn_grass_field(w);
 
-        // Dynamic reformed structures entity (rendered via Present::cosmetic_model).
+        // Dynamic reformed structures & lush foliage entities (rendered via Present::cosmetic_model).
         w.spawn_named(
             "structures",
             (
                 Transform::default(),
                 Mesh::asset(&init_arch_name),
                 Visible(has_arch),
+            ),
+        );
+        w.spawn_named(
+            "foliage",
+            (
+                Transform::default(),
+                Mesh::asset(&init_foliage_name),
+                Visible(true),
+            ),
+        );
+
+        // Ambient sunlit drifting pollen & petals gently floating across the meadow.
+        w.spawn_named(
+            "pollen",
+            (
+                Transform::at(0.0, 2.2, 0.0),
+                Ambient,
+                Emitter {
+                    shape: Shape::Sphere(14.0),
+                    rate: 10.0,
+                    lifetime: 6.0,
+                    speed: 0.42,
+                    spread: 1.4,
+                    gravity: Vec3::new(0.28, 0.05, 0.16),
+                    drag: 0.9,
+                    size: [0.055, 0.025],
+                    color: [[1.0, 0.96, 0.78, 0.65], [1.0, 0.92, 0.72, 0.0]],
+                    additive: true,
+                    bound: [-22.0, -1.0, -22.0, 22.0, 10.0, 22.0],
+                    ..Emitter::default()
+                },
+            ),
+        );
+
+        // World-space dust & leaf puff bursts when placing, growing, or erasing structures.
+        w.spawn_named(
+            "build-puff",
+            (
+                Transform::at(0.0, 1.0, 0.0),
+                WorldSpace::default(),
+                Emitter {
+                    shape: Shape::Sphere(0.55),
+                    rate: 0.0,
+                    lifetime: 0.75,
+                    speed: 1.8,
+                    spread: 1.4,
+                    gravity: Vec3::new(0.0, 1.4, 0.0),
+                    drag: 2.2,
+                    size: [0.16, 0.04],
+                    color: [[0.96, 0.92, 0.80, 0.72], [0.92, 0.88, 0.78, 0.0]],
+                    additive: false,
+                    bound: [-26.0, -2.0, -26.0, 26.0, 12.0, 26.0],
+                    ..Emitter::default()
+                },
             ),
         );
 
@@ -214,6 +272,7 @@ impl Game for TerraformExact {
         if struct_dirty {
             sync_structures_entity(w);
         }
+        sync_foliage_entity(w);
         if hud_dirty {
             publish_hud(w);
         }
@@ -223,8 +282,8 @@ impl Game for TerraformExact {
         let t = p.tick() as f32 / Self::HZ as f32;
         let gust = 0.85 + 0.25 * math::sin(t * 0.48) * math::cos(t * 0.23);
 
-        // Extract immutable snapshot for render hooks & lazy cosmetic architecture build.
-        let (mode, bx, bz, br, active, rev, arch_name, has_arch) = {
+        // Extract immutable snapshot for render hooks & lazy cosmetic architecture/foliage builds.
+        let (mode, bx, bz, br, active, rev, arch_name, foliage_name, has_arch) = {
             let Some(g) = p.resource::<GladeState>() else {
                 return;
             };
@@ -249,6 +308,7 @@ impl Game for TerraformExact {
                 active,
                 g.terrain_rev,
                 arch_model_name(&g),
+                foliage_model_name(&g),
                 has_arch,
             )
         };
@@ -270,21 +330,49 @@ impl Game for TerraformExact {
             );
         }
 
-        if has_arch {
-            // Only runs closure when `arch_name` is not yet resident (i.e. on real edits).
-            let state_clone = p.resource::<GladeState>().map(|r| r.clone());
-            if let Some(state) = state_clone {
+        let state_clone = p.resource::<GladeState>().map(|r| r.clone());
+        if let Some(state) = state_clone {
+            if has_arch {
                 let _ = p.cosmetic_model(&arch_name, || {
                     let reformed = reform_glade(&state);
                     build_structures_model(&state, &reformed).unwrap_or_else(empty_placeholder_model)
                 });
             }
+            let _ = p.cosmetic_model(&foliage_name, || {
+                build_foliage_model(&state).unwrap_or_else(empty_placeholder_model)
+            });
         }
     }
 }
 
 fn arch_model_name(g: &GladeState) -> String {
     format!("glade-arch-{}-{}.model", g.structure_rev, g.time_of_day.as_str())
+}
+
+fn foliage_model_name(g: &GladeState) -> String {
+    format!("glade-foliage-{}-{}.model", g.foliage_rev, g.terrain_rev)
+}
+
+fn trigger_build_puff(w: &mut World, x: f32, y: f32, z: f32, count: u32) {
+    if let Some(mut t) = w.get_mut::<Transform>("build-puff") {
+        t.position = Vec3::new(x, y + 0.35, z);
+    }
+    if let Some(mut e) = w.get_mut::<Emitter>("build-puff") {
+        e.state.burst = e.state.burst.saturating_add(count);
+    }
+}
+
+fn sync_foliage_entity(w: &mut World) {
+    let name = {
+        let g = w.resource::<GladeState>();
+        foliage_model_name(&g)
+    };
+    let target = Mesh::asset(&name);
+    if let Some(mut mesh) = w.get_mut::<Mesh>("foliage") {
+        if *mesh != target {
+            *mesh = target;
+        }
+    }
 }
 
 fn empty_placeholder_model() -> asset::Model {
@@ -324,6 +412,7 @@ fn reconcile_glade_after_edit(w: &mut World) {
     sync_reformation_counts(&mut g);
     g.terrain_rev += 1;
     g.structure_rev += 1;
+    g.foliage_rev += 1;
 }
 
 fn sync_structures_entity(w: &mut World) {
@@ -459,6 +548,8 @@ pub fn build_starter_glade() -> GladeState {
     let buildings = g.buildings.clone();
     let walls = g.walls.clone();
     g.terrain.recompute_clear_mask(&buildings, &walls);
+    populate_starter_foliage(&mut g);
+    clear_colliding_trees(&mut g);
     g
 }
 
@@ -532,8 +623,10 @@ fn handle_command(w: &mut World, msg: &str) -> (bool, bool) {
             let mut fresh = build_starter_glade();
             let rev_t = w.resource::<GladeState>().terrain_rev + 1;
             let rev_s = w.resource::<GladeState>().structure_rev + 1;
+            let rev_f = w.resource::<GladeState>().foliage_rev + 1;
             fresh.terrain_rev = rev_t;
             fresh.structure_rev = rev_s;
+            fresh.foliage_rev = rev_f;
             sync_reformation_counts(&mut fresh);
             let tod = fresh.time_of_day;
             {
@@ -634,6 +727,7 @@ fn step_brush(w: &mut World, input: &Input) -> (bool, bool) {
 
     let mut hud_dirty = false;
     let mut struct_dirty = false;
+    let mut puff_at: Option<(f32, f32, f32, u32)> = None;
 
     // Handle pointer Down / Up edges.
     for edge in input.pointer_events() {
@@ -695,9 +789,13 @@ fn step_brush(w: &mut World, input: &Input) -> (bool, bool) {
                                     let buildings = g.buildings.clone();
                                     let walls = g.walls.clone();
                                     g.terrain.recompute_clear_mask(&buildings, &walls);
+                                    if clear_colliding_trees(&mut g) {
+                                        g.foliage_rev += 1;
+                                    }
                                     sync_reformation_counts(&mut g);
                                     g.terrain_rev += 1;
                                     g.structure_rev += 1;
+                                    puff_at = Some((hit.x, hit.y, hit.z, 10));
                                     struct_dirty = true;
                                 }
                             }
@@ -718,14 +816,35 @@ fn step_brush(w: &mut World, input: &Input) -> (bool, bool) {
                                 let buildings = g.buildings.clone();
                                 let walls = g.walls.clone();
                                 g.terrain.recompute_clear_mask(&buildings, &walls);
+                                if clear_colliding_trees(&mut g) {
+                                    g.foliage_rev += 1;
+                                }
                                 sync_reformation_counts(&mut g);
                                 g.terrain_rev += 1;
                                 g.structure_rev += 1;
+                                puff_at = Some((hit.x, hit.y, hit.z, 8));
                                 struct_dirty = true;
+                            }
+                            Tool::Foliage => {
+                                if hit.y >= WATER_LEVEL + 0.05 {
+                                    let id = g.alloc_id();
+                                    g.trees.push(Tree {
+                                        id,
+                                        x: hit.x,
+                                        z: hit.z,
+                                        scale: 0.72,
+                                        kind: TreeKind::Bush,
+                                        seed: id.wrapping_mul(1013) + 29,
+                                    });
+                                    g.brush.target_id = id;
+                                    g.foliage_rev += 1;
+                                    puff_at = Some((hit.x, hit.y, hit.z, 8));
+                                }
                             }
                             Tool::Erase
                                 if erase_at(&mut g, [hit.x, hit.z], Tool::Erase.brush_radius()) =>
                             {
+                                puff_at = Some((hit.x, hit.y, hit.z, 12));
                                 struct_dirty = true;
                             }
                             _ => {}
@@ -873,13 +992,65 @@ fn step_brush(w: &mut World, input: &Input) -> (bool, bool) {
                                 arch_changed = true;
                             }
                         }
-                        Tool::Foliage => {}
+                        Tool::Foliage => {
+                            let hold_s = g.brush.hold_s;
+                            let drag_d = math::hypot(curr_xz[0] - anchor_xz[0], curr_xz[1] - anchor_xz[1]);
+                            if drag_d > 1.8 {
+                                // Dragging scatters new bushes/trees along the stroke with organic spacing.
+                                let too_close = g
+                                    .trees
+                                    .iter()
+                                    .any(|t| math::hypot(t.x - curr_xz[0], t.z - curr_xz[1]) < 1.9);
+                                let hy = g.terrain.height_at(curr_xz[0], curr_xz[1]);
+                                if !too_close && hy >= WATER_LEVEL + 0.08 {
+                                    let id = g.alloc_id();
+                                    let kind = match id % 4 {
+                                        0 => TreeKind::Oak,
+                                        1 => TreeKind::Birch,
+                                        2 => TreeKind::Cypress,
+                                        _ => TreeKind::Bush,
+                                    };
+                                    g.trees.push(Tree {
+                                        id,
+                                        x: curr_xz[0],
+                                        z: curr_xz[1],
+                                        scale: if kind == TreeKind::Bush { 0.88 } else { 1.08 },
+                                        kind,
+                                        seed: id.wrapping_mul(1013) + 41,
+                                    });
+                                    g.brush.anchor_xz = curr_xz;
+                                    g.brush.target_id = id;
+                                    g.foliage_rev += 1;
+                                    hud_dirty = true;
+                                }
+                            } else if let Some(tree) = g.trees.iter_mut().find(|t| t.id == target_id) {
+                                // Holding stationary grows the bush smoothly into a full storybook tree!
+                                let old_s = tree.scale;
+                                let old_k = tree.kind;
+                                if hold_s > 0.32 && tree.kind == TreeKind::Bush {
+                                    tree.kind = match tree.id % 3 {
+                                        0 => TreeKind::Oak,
+                                        1 => TreeKind::Birch,
+                                        _ => TreeKind::Cypress,
+                                    };
+                                    tree.scale = 0.75;
+                                }
+                                tree.scale = (tree.scale + 0.65 * dt).min(1.55);
+                                if (tree.scale - old_s).abs() > 0.02 || tree.kind != old_k {
+                                    g.foliage_rev += 1;
+                                    hud_dirty = true;
+                                }
+                            }
+                        }
                     }
 
                     if terrain_changed || arch_changed {
                         let buildings = g.buildings.clone();
                         let walls = g.walls.clone();
                         g.terrain.recompute_clear_mask(&buildings, &walls);
+                        if arch_changed && clear_colliding_trees(&mut g) {
+                            g.foliage_rev += 1;
+                        }
                         sync_reformation_counts(&mut g);
                         if terrain_changed {
                             g.terrain_rev += 1;
@@ -896,6 +1067,10 @@ fn step_brush(w: &mut World, input: &Input) -> (bool, bool) {
             w.resource_mut::<GladeState>().brush.active = false;
             hud_dirty = true;
         }
+    }
+
+    if let Some((px, py, pz, count)) = puff_at {
+        trigger_build_puff(w, px, py, pz, count);
     }
 
     (hud_dirty, struct_dirty)
@@ -915,6 +1090,12 @@ fn erase_at(g: &mut GladeState, pt: [f32; 2], radius: f32) -> bool {
             .any(|seg| dist_to_segment(pt, seg[0], seg[1]) < radius * 0.72)
     });
     if g.walls.len() != before_w {
+        changed = true;
+    }
+    let before_t = g.trees.len();
+    g.trees.retain(|t| math::hypot(t.x - pt[0], t.z - pt[1]) > radius * 0.95);
+    if g.trees.len() != before_t {
+        g.foliage_rev += 1;
         changed = true;
     }
     if g.terrain.paint_path_segment(pt, pt, radius * 1.1, true) {

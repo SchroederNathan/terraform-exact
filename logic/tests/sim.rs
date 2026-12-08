@@ -1,7 +1,8 @@
 use exact_game::{InputEvent, PointerPhase, Sim, Vec2};
 use terraform_exact_logic::architecture::build_structures_model;
+use terraform_exact_logic::foliage::build_foliage_model;
 use terraform_exact_logic::reformation::reform_glade;
-use terraform_exact_logic::{GladeState, Options, TerraformExact, Tool, WATER_LEVEL};
+use terraform_exact_logic::{GladeState, Options, TerraformExact, Tool, TreeKind, WATER_LEVEL};
 
 fn start() -> Sim<TerraformExact> {
     let mut sim = exact_game::sim_with_art!(Options::default()).unwrap();
@@ -123,6 +124,92 @@ fn starter_glade_reforms_arches_gates_lean_to_roof_and_valid_model() {
     // The procedural PBR architecture model must validate cleanly with all textures and geometry!
     let model = build_structures_model(&g, &reformed).expect("reformed structures model");
     model.validate().expect("architecture model must pass Exact validation");
+
+    // Starter glade foliage (oaks, birches, cypresses, bushes, pond lily pads & reeds) must validate cleanly!
+    assert!(g.trees.len() >= 20, "expected lush starter grove, got {}", g.trees.len());
+    let fol = build_foliage_model(&g).expect("starter foliage model");
+    fol.validate().expect("foliage model must pass Exact validation");
+}
+
+#[test]
+fn foliage_tool_grows_bush_to_tree_and_building_clears_colliding_tree() {
+    let mut sim = start();
+    sim.post("clear");
+    sim.run(50.0);
+    sim.post("tool foliage");
+    sim.run(50.0);
+
+    // Hold on center land to grow a bush into a full tree.
+    sim.input(InputEvent::Pointer {
+        id: 20,
+        phase: PointerPhase::Down,
+        x: 640.0,
+        y: 360.0,
+        dx: 0.0,
+        dy: 0.0,
+        buttons: 1,
+        at_ms: sim.world().tick() as f64 * (1000.0 / 60.0),
+        player: 0,
+    });
+    sim.run(800.0);
+    sim.input(InputEvent::Pointer {
+        id: 20,
+        phase: PointerPhase::Up,
+        x: 640.0,
+        y: 360.0,
+        dx: 0.0,
+        dy: 0.0,
+        buttons: 0,
+        at_ms: sim.world().tick() as f64 * (1000.0 / 60.0),
+        player: 0,
+    });
+    sim.run(50.0);
+
+    {
+        let g = sim.world().resource::<GladeState>();
+        assert_eq!(g.trees.len(), 1);
+        assert_ne!(
+            g.trees[0].kind,
+            TreeKind::Bush,
+            "holding foliage should grow a bush into a tall tree"
+        );
+    }
+
+    // Placing a building on the same spot clears the colliding tree automatically!
+    sim.post("tool building");
+    sim.run(50.0);
+    sim.input(InputEvent::Pointer {
+        id: 21,
+        phase: PointerPhase::Down,
+        x: 640.0,
+        y: 360.0,
+        dx: 0.0,
+        dy: 0.0,
+        buttons: 1,
+        at_ms: sim.world().tick() as f64 * (1000.0 / 60.0),
+        player: 0,
+    });
+    sim.run(200.0);
+    sim.input(InputEvent::Pointer {
+        id: 21,
+        phase: PointerPhase::Up,
+        x: 640.0,
+        y: 360.0,
+        dx: 0.0,
+        dy: 0.0,
+        buttons: 0,
+        at_ms: sim.world().tick() as f64 * (1000.0 / 60.0),
+        player: 0,
+    });
+    sim.run(50.0);
+
+    let g = sim.world().resource::<GladeState>();
+    assert_eq!(g.buildings.len(), 1);
+    assert_eq!(
+        g.trees.len(),
+        0,
+        "placing a building on a tree must automatically clear the colliding tree"
+    );
 }
 
 #[test]
