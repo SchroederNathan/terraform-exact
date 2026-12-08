@@ -1,116 +1,183 @@
-shape ShopRow
-  key: string
-  name: string
-  price: number
-  action: string
-  reason: string
-
 shape Hud
-  lit: number
-  total: number
-  near: string
-  coins: number
-  critter: string
-  shop: ShopRow[]
+  tool: string
+  material: string
+  roof: string
+  round: bool
+  time_of_day: string
+  time_label: string
+  buildings: number
+  walls: number
+  fences: number
+  trees: number
+  arches: number
+  doors: number
+  can_undo: bool
+  can_redo: bool
+  brush_height: number
+  hint: string
 
 shape Viewport
   pointer: string
   width: number
   height: number
 
-component TerraformExact
-  state playing = false
+fn plural(n: number, one: string, many: string): string = `${n} ${n == 1 ? one : many}`
+
+component Gladecraft
   state again = false
   state paused = false
+  state showHelp = false
   resource hud = exactSurface("world") as shape Hud
   resource viewport = exactViewport() as shape Viewport
-  // The on-screen stick and buttons follow the primary input: shown on a
-  // touch screen (`pointer: coarse`), hidden under a mouse or trackpad.
-  // "always" or "never" decides instead (the panel's Touch controls).
-  state touchControls = "auto"
-  // One HUD, laid out by the screen's shape: in landscape the top and bottom
-  // groups sit in the corners and the panel beside the world; in portrait
-  // they become a top bar and a bottom strip, and the panel a sheet behind
-  // the bar's Menu button, so nothing covers the middle of the world.
   derive portrait = viewport.height > viewport.width
-  derive touch = touchControls == "always" or (touchControls == "auto" and viewport.pointer == "coarse")
-  state sheet = false
+  derive coarse = viewport.pointer == "coarse"
+  derive showMaterials = hud.tool == "building" or hud.tool == "wall"
+  derive showRoofs = hud.tool == "building"
 
-  action play
-    playing = true
+  action selectTool(name: string)
+    postMessage(`tool ${name}`, "world")
+
+  action selectMaterial(name: string)
+    postMessage(`material ${name}`, "world")
+
+  action selectRoof(name: string)
+    postMessage(`roof ${name}`, "world")
+
+  action toggleRound
+    postMessage("toggle_round", "world")
+
+  action cycleTime
+    postMessage("time", "world")
+
+  action undo
+    postMessage("undo", "world")
+
+  action redo
+    postMessage("redo", "world")
+
+  action loadStarter
+    postMessage("starter", "world")
+
+  action clearGlade
+    postMessage("clear", "world")
+
+  action orbitLeft
+    postMessage("orbit -0.35 0.0", "world")
+
+  action orbitRight
+    postMessage("orbit 0.35 0.0", "world")
+
+  action zoomIn
+    postMessage("zoom -3.0", "world")
+
+  action zoomOut
+    postMessage("zoom 3.0", "world")
+
+  action toggleHelp
+    showHelp = not showHelp
 
   action togglePause
     paused = not paused
 
-  action restart
-    again = not again
-    paused = false
-
-  action toggleSheet
-    sheet = not sheet
-
-  action cycleTouch
-    touchControls = touchControls == "auto" ? "always" : (touchControls == "always" ? "never" : "auto")
-
   view
-    main width="100%" height="100%" background-color="#202731" color="#ffffff"
-      if playing
-        canvas surface=world(seed=7, paused=paused, restart=again) testId="world" width="100%" height="100%" position="relative"
-          // top: what the player reads at a glance, and the game's own controls.
-          row testId="hud-top" position="absolute" top=(portrait ? 0 : 24) left=(portrait ? 0 : 24) right=(portrait ? 0 : 24) padding=(portrait ? 8 : 0) gap=12 align-items="center" justify-content="space-between" background-color=(portrait ? "#202731cc" : "transparent")
-            row gap=12
-              text `Lit ${hud.lit}` aria-live="polite" testId="hud-lit" padding=12 border-radius=12 background-color="#202731cc"
-              if hud.critter != "asleep"
-                text `Coins ${hud.coins} · critter ${hud.critter}` testId="hud-coins" font-variant-numeric="tabular-nums" padding=12 border-radius=12 background-color="#202731cc"
-            row gap=12
-              if paused
-                button press=restart testId="restart" aria-label="Restart" padding=12 border-radius=12 background-color="#354751"
-                  text "Restart"
-              button press=togglePause testId="pause" aria-label=(paused ? "Resume" : "Pause") padding=12 border-radius=12 background-color="#202731cc"
-                text (paused ? "Resume" : "Pause")
-              if portrait
-                button press=toggleSheet testId="panel-open" aria-label="Menu" aria-expanded=sheet padding=12 border-radius=12 background-color="#202731cc"
-                  text "Menu"
-          if hud.near != ""
-            text "Press E or tap Light" testId="near-prompt" position="absolute" top=(portrait ? 72 : 76) left=24 padding=12 border-radius=12 background-color="#202731cc"
-          // bottom: the on-screen controls, a strip along the bottom edge.
-          if touch
-            row testId="hud-bottom" position="absolute" bottom=(portrait ? 0 : 24) left=(portrait ? 0 : 24) right=(portrait ? 0 : 24) padding=(portrait ? 12 : 0) align-items="end" justify-content="space-between"
-              button action="move" role="slider" aria-label="Move" testId="move" width="6rem" height="6rem" border-radius="3rem" background-color="#354751"
-                text "Move" color="#ffffff"
-              row gap=12
-                button action="jump" testId="jump" padding=16 border-radius=12 background-color="#354751"
-                  text "Jump" color="#ffffff"
-                button action="light" testId="light" padding=16 border-radius=12 background-color="#e8ad61"
-                  text "Light" color="#202731"
-          // panel: what the player opens on purpose (the help, the shop, settings);
-          // beside the world in landscape, a sheet in portrait.
-          if not portrait or sheet
-            column testId="panel" aria-label="Menu" position="absolute" top=(portrait ? "auto" : 80) bottom=(portrait ? 0 : "auto") right=(portrait ? 0 : 24) left=(portrait ? 0 : "auto") width=(portrait ? "auto" : 220) padding=16 gap=12 border-radius=12 background-color="#202731e6"
-              text "WASD or arrows move · Space jumps · E lights"
-              // The shop: each button holds its Actions action (1 and 2 on the keyboard).
-              if hud.critter != "asleep"
-                row testId="shop" gap=8 flex-wrap="wrap"
-                  for r in hud.shop key=r.key
-                    button action=r.action disabled=(r.reason != "") testId=`buy-${r.key}` aria-label=(r.reason == "" ? `${r.name}, ${r.price} ${r.price == 1 ? "coin" : "coins"}, key ${r.key}` : `${r.name}, ${r.reason}`) padding=12 border-radius=12 background-color=(r.reason == "" ? "#e8ad61" : "#354751")
-                      text (r.reason == "" ? `${r.key} ${r.name} · ${r.price}` : `${r.key} ${r.name} · ${r.reason}`) font-variant-numeric="tabular-nums" color=(r.reason == "" ? "#202731" : "#ffffff")
-              button press=cycleTouch testId="touch-controls" padding=12 border-radius=12 background-color="#354751"
-                text `Touch controls: ${touchControls == "auto" ? "Auto" : (touchControls == "always" ? "On" : "Off")}`
-              if portrait
-                button press=toggleSheet testId="panel-close" padding=12 border-radius=12 background-color="#354751"
-                  text "Close"
-          if hud.total > 0 and hud.lit == hud.total
-            column testId="victory" position="absolute" inset=0 align-items="center" justify-content="center" gap=20
-              text "All beacons lit" font-size=32
-              button press=restart autofocus aria-label="Play again" testId="again" padding=16 background-color="#e8ad61"
-                text "Play again" color="#202731"
-      else
-        column width="100%" height="100%" box-sizing="border-box" padding=24 align-items="center" justify-content="center" gap=24
-          text "Terraform Exact" font-size=48 color="#ffffff"
-          column width="100%" max-width="20rem" align-items="center" gap=8
-            text "Move with WASD or arrow keys" width="100%" text-align="center"
-            text "Space jumps · E lights" width="100%" text-align="center"
-            text "Walk to the critter: it drops coins · 1 feeds it · 2 buys shoes" width="100%" text-align="center"
-            text "On a touch screen, touch controls appear during play" width="100%" text-align="center"
-          button press=play autofocus aria-label="Play" testId="play" padding=16 background-color="#e8ad61"
-            text "Play" font-size=20 color="#202731"
+    main width="100%" height="100%" background-color="#2a3846" color="#faf5ea"
+      canvas surface=world(seed=42, paused=paused, restart=again) testId="world" width="100%" height="100%" position="relative"
+        // Top bar: Glade title, live reformation telemetry, and atmosphere/history controls.
+        row testId="hud-top" position="absolute" top=(portrait ? 10 : 18) left=(portrait ? 10 : 20) right=(portrait ? 10 : 20) gap=10 align-items="center" justify-content="space-between" flex-wrap="wrap"
+          row gap=10 align-items="center" padding=10 border-radius=14 background-color="#241e18cc"
+            text "Gladecraft" font-size=(portrait ? 16 : 18) font-weight=700 color="#f7e2b5" testId="brand"
+            if not portrait
+              text `${plural(hud.buildings, "build", "builds")} · ${plural(hud.arches, "arch", "arches")} · ${plural(hud.trees, "tree", "trees")}` font-size=13 font-variant-numeric="tabular-nums" color="#e8decb" testId="hud-stats"
+
+          row gap=8 align-items="center" flex-wrap="wrap"
+            button press=cycleTime testId="btn-time" aria-label=`Time of day: ${hud.time_label}` padding=10 border-radius=12 background-color="#241e18cc"
+              text hud.time_label font-size=13 color="#f7e2b5" testId="time-label"
+            button press=undo disabled=(not hud.can_undo) testId="btn-undo" aria-label="Undo" padding=10 border-radius=12 background-color=(hud.can_undo ? "#241e18cc" : "#241e1866")
+              text "Undo" font-size=13 color=(hud.can_undo ? "#faf5ea" : "#9c9385")
+            if not portrait
+              button press=redo disabled=(not hud.can_redo) testId="btn-redo" aria-label="Redo" padding=10 border-radius=12 background-color=(hud.can_redo ? "#241e18cc" : "#241e1866")
+                text "Redo" font-size=13 color=(hud.can_redo ? "#faf5ea" : "#9c9385")
+              button press=loadStarter testId="btn-starter" aria-label="Load starter glade" padding=10 border-radius=12 background-color="#241e18cc"
+                text "Glade" font-size=13 color="#e8decb"
+              button press=clearGlade testId="btn-clear" aria-label="Clear meadow" padding=10 border-radius=12 background-color="#241e18cc"
+                text "Clear" font-size=13 color="#e8decb"
+            button press=toggleHelp testId="btn-help" aria-label="Controls help" aria-expanded=showHelp padding=10 border-radius=12 background-color=(showHelp ? "#e8b363" : "#241e18cc")
+              text "?" font-size=13 font-weight=700 color=(showHelp ? "#241e18" : "#faf5ea")
+
+        // Collapsible storybook controls guide.
+        if showHelp
+          column testId="help-panel" position="absolute" top=(portrait ? 64 : 74) right=(portrait ? 10 : 20) width=(portrait ? 280 : 320) padding=14 gap=8 border-radius=14 background-color="#241e18e6"
+            text "How to Sculpt & Build" font-size=15 font-weight=700 color="#f7e2b5"
+            text "Hold on land to raise cottages, hills, or ponds." font-size=13 color="#efe6d5"
+            text "Drag walls or fences across cobblestone paths to form stone archways and garden gates." font-size=13 color="#efe6d5"
+            text "Build taller towers beside shorter cottages to watch roofs and windows reform." font-size=13 color="#efe6d5"
+            text "Camera: Right-drag or Q/E orbit · WASD pan · Scroll zooms · 1-8 tools · T sky." font-size=12 color="#cfc3ad"
+            row gap=8
+              button press=loadStarter testId="help-starter" padding=8 border-radius=10 background-color="#3c3228"
+                text "Reset Starter" font-size=12 color="#faf5ea"
+              button press=clearGlade testId="help-clear" padding=8 border-radius=10 background-color="#3c3228"
+                text "Flat Meadow" font-size=12 color="#faf5ea"
+              button press=toggleHelp testId="help-close" padding=8 border-radius=10 background-color="#e8b363"
+                text "Done" font-size=12 color="#241e18"
+
+        // Optional touch camera helper buttons on coarse/portrait devices.
+        if coarse or portrait
+          column testId="touch-cam" position="absolute" right=10 bottom=132 gap=6
+            row gap=6
+              button press=orbitLeft testId="cam-left" aria-label="Orbit left" padding=10 border-radius=12 background-color="#241e18cc"
+                text "L" font-size=13 color="#faf5ea"
+              button press=orbitRight testId="cam-right" aria-label="Orbit right" padding=10 border-radius=12 background-color="#241e18cc"
+                text "R" font-size=13 color="#faf5ea"
+            row gap=6
+              button press=zoomIn testId="cam-in" aria-label="Zoom in" padding=10 border-radius=12 background-color="#241e18cc"
+                text "+" font-size=13 color="#faf5ea"
+              button press=zoomOut testId="cam-out" aria-label="Zoom out" padding=10 border-radius=12 background-color="#241e18cc"
+                text "-" font-size=13 color="#faf5ea"
+
+        // Bottom floating Tiny Glade tool & material palette dock.
+        column testId="hud-bottom" position="absolute" bottom=(portrait ? 10 : 18) left=(portrait ? 8 : 20) right=(portrait ? 8 : 20) gap=8 align-items="center"
+          // Material & Roof sub-palette when Building or Wall is selected.
+          if showMaterials
+            row testId="palette-sub" gap=6 padding=8 border-radius=14 background-color="#241e18cc" align-items="center" flex-wrap="wrap" justify-content="center"
+              button press=selectMaterial("plaster") testId="mat-plaster" padding=8 border-radius=10 background-color=(hud.material == "plaster" ? "#f2e5cb" : "#3a3128")
+                text "Plaster" font-size=12 color=(hud.material == "plaster" ? "#241e18" : "#efe6d5")
+              button press=selectMaterial("stone") testId="mat-stone" padding=8 border-radius=10 background-color=(hud.material == "stone" ? "#c9c1b2" : "#3a3128")
+                text "Stone" font-size=12 color=(hud.material == "stone" ? "#241e18" : "#efe6d5")
+              button press=selectMaterial("brick") testId="mat-brick" padding=8 border-radius=10 background-color=(hud.material == "brick" ? "#db866b" : "#3a3128")
+                text "Brick" font-size=12 color=(hud.material == "brick" ? "#241e18" : "#efe6d5")
+              button press=selectMaterial("moss") testId="mat-moss" padding=8 border-radius=10 background-color=(hud.material == "moss" ? "#8bb872" : "#3a3128")
+                text "Moss" font-size=12 color=(hud.material == "moss" ? "#241e18" : "#efe6d5")
+
+              if showRoofs
+                button press=toggleRound testId="btn-shape" padding=8 border-radius=10 background-color=(hud.round ? "#e8b363" : "#3a3128")
+                  text (hud.round ? "Tower" : "Cottage") font-size=12 color=(hud.round ? "#241e18" : "#efe6d5")
+                button press=selectRoof("terracotta") testId="roof-terracotta" padding=8 border-radius=10 background-color=(hud.roof == "terracotta" ? "#c95d46" : "#3a3128")
+                  text "Clay" font-size=12 color="#faf5ea"
+                button press=selectRoof("slate") testId="roof-slate" padding=8 border-radius=10 background-color=(hud.roof == "slate" ? "#5f7a9c" : "#3a3128")
+                  text "Slate" font-size=12 color="#faf5ea"
+                button press=selectRoof("sage") testId="roof-sage" padding=8 border-radius=10 background-color=(hud.roof == "sage" ? "#608f64" : "#3a3128")
+                  text "Sage" font-size=12 color="#faf5ea"
+                button press=selectRoof("honey") testId="roof-honey" padding=8 border-radius=10 background-color=(hud.roof == "honey" ? "#d9a24c" : "#3a3128")
+                  text "Honey" font-size=12 color=(hud.roof == "honey" ? "#241e18" : "#faf5ea")
+
+          // Primary 8-tool dock.
+          row testId="tool-dock" gap=6 padding=8 border-radius=16 background-color="#241e18d9" align-items="center" flex-wrap="wrap" justify-content="center"
+            button press=selectTool("building") testId="tool-building" padding=10 border-radius=12 background-color=(hud.tool == "building" ? "#e8b363" : "#372e25")
+              text "Build" font-size=13 font-weight=600 color=(hud.tool == "building" ? "#241e18" : "#faf5ea")
+            button press=selectTool("wall") testId="tool-wall" padding=10 border-radius=12 background-color=(hud.tool == "wall" ? "#e8b363" : "#372e25")
+              text "Wall" font-size=13 font-weight=600 color=(hud.tool == "wall" ? "#241e18" : "#faf5ea")
+            button press=selectTool("fence") testId="tool-fence" padding=10 border-radius=12 background-color=(hud.tool == "fence" ? "#e8b363" : "#372e25")
+              text "Fence" font-size=13 font-weight=600 color=(hud.tool == "fence" ? "#241e18" : "#faf5ea")
+            button press=selectTool("path") testId="tool-path" padding=10 border-radius=12 background-color=(hud.tool == "path" ? "#e8b363" : "#372e25")
+              text "Path" font-size=13 font-weight=600 color=(hud.tool == "path" ? "#241e18" : "#faf5ea")
+            button press=selectTool("raise") testId="tool-raise" padding=10 border-radius=12 background-color=(hud.tool == "raise" ? "#e8b363" : "#372e25")
+              text "Raise" font-size=13 font-weight=600 color=(hud.tool == "raise" ? "#241e18" : "#faf5ea")
+            button press=selectTool("lower") testId="tool-lower" padding=10 border-radius=12 background-color=(hud.tool == "lower" ? "#e8b363" : "#372e25")
+              text "Pond" font-size=13 font-weight=600 color=(hud.tool == "lower" ? "#241e18" : "#faf5ea")
+            button press=selectTool("foliage") testId="tool-foliage" padding=10 border-radius=12 background-color=(hud.tool == "foliage" ? "#e8b363" : "#372e25")
+              text "Trees" font-size=13 font-weight=600 color=(hud.tool == "foliage" ? "#241e18" : "#faf5ea")
+            button press=selectTool("erase") testId="tool-erase" padding=10 border-radius=12 background-color=(hud.tool == "erase" ? "#d96b59" : "#372e25")
+              text "Erase" font-size=13 font-weight=600 color="#faf5ea"
+
+          if not portrait
+            text hud.hint font-size=12 color="#f3ebd8" padding=6 border-radius=10 background-color="#241e1899" testId="hud-hint"

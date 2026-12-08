@@ -1,10 +1,29 @@
-// The menus and HUD on a host: `bun exact.mjs test web` (also macos, ios).
-// Gameplay is tested hostless in logic/tests: `bun exact.mjs test-rust`.
-test "Play starts the world with its HUD"
-  expect tree has "play"
-  tap "play"
+test "Gladecraft opens into the live starter glade and switches tools, materials, and time of day"
+  clock +250
   expect tree has "world"
-  clock +500
-  expect text "hud-lit" == "Lit 0"
-  tap "pause"
-  expect tree has "restart"
+  expect tree has "tool-dock"
+  expect text "time-label" == "Golden Hour"
+  expect text "hud-stats" == "3 builds · 2 arches · 30 trees"
+
+  tap "tool-wall"
+  clock +100
+  expect tree has "palette-sub"
+  expect tree missing "roof-terracotta"
+
+  tap "mat-moss"
+  clock +100
+
+  tap "tool-raise"
+  clock +100
+  expect tree missing "palette-sub"
+
+  tap "btn-time"
+  clock +100
+  expect text "time-label" == "Sunset"
+
+  tap "btn-help"
+  clock +100
+  expect tree has "help-panel"
+  tap "help-close"
+  clock +100
+  expect tree missing "help-panel"
