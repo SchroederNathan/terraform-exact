@@ -125,7 +125,7 @@ pub fn reform_glade(state: &GladeState) -> ReformedGlade {
                 let signed = building_signed_dist(other, probe_x, probe_z);
                 if signed < 0.42 {
                     obstructed_to_y = obstructed_to_y.max(other_top + 0.22);
-                    if other_top > top_y + 0.45 {
+                    if other_top > top_y + 0.45 && !other.round {
                         touches_taller = true;
                         let diff = other_top - top_y;
                         if !b.round && diff > best_taller_diff {

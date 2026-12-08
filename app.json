@@ -1,6 +1,9 @@
 {
-  "title": "Gladecraft",
-  "bundleId": "com.schroedernathan.gladecraft",
+  "name": "Gladecraft",
+  "app": {
+    "id": "com.schroedernathan.gladecraft",
+    "name": "Gladecraft"
+  },
   "game": {
     "assets": true,
     "render": {

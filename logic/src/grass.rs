@@ -1,9 +1,9 @@
 use exact_game::asset::{MaterialData, MeshData, Model, Node};
 use exact_game::{math, Transform, World};
 
-pub const GRASS_PATCH_SIZE: f32 = 2.4;
+pub const GRASS_PATCH_SIZE: f32 = 2.25;
 pub const GRASS_GRID_COUNT: i32 = 18;
-const BLADES_PER_PATCH: usize = 256;
+const BLADES_PER_PATCH: usize = 324;
 
 fn hash_u32(mut x: u32) -> f32 {
     x ^= x >> 16;
@@ -25,8 +25,8 @@ pub fn build_grass_patch_model() -> Model {
     let mut colors = Vec::with_capacity(BLADES_PER_PATCH * verts_per_blade * 4);
     let mut indices = Vec::with_capacity(BLADES_PER_PATCH * tris_per_blade * 3);
 
-    // 16x16 jittered stratified grid inside the patch for natural even coverage with zero clumping seams.
-    let sub = 16usize;
+    // 18x18 jittered stratified grid inside the patch for ultra-dense lush coverage with zero clumping seams.
+    let sub = 18usize;
     let cell = GRASS_PATCH_SIZE / sub as f32;
     let half = GRASS_PATCH_SIZE * 0.5;
 
@@ -51,16 +51,16 @@ pub fn build_grass_patch_model() -> Model {
         let fwd_x = sa;
         let fwd_z = ca;
 
-        let blade_h = 0.28 + height_h * 0.34;
-        let lean = 0.05 + lean_h * 0.12;
-        // Thin realistic blade width (~3.4cm at base, razor tapered to tip).
-        let base_hw = 0.015 + hash_u32(s0.wrapping_add(311)) * 0.008;
+        let blade_h = 0.34 + height_h * 0.38;
+        let lean = 0.06 + lean_h * 0.13;
+        // Thin realistic blade width (~3.2cm at base, razor tapered to tip).
+        let base_hw = 0.014 + hash_u32(s0.wrapping_add(311)) * 0.008;
 
         // Pack blade root offset in color.rg (0..1 within patch) so all vertices of one blade
         // sample terrain height and exclusion mask at the exact same root position.
         let pack_rx = (rx / GRASS_PATCH_SIZE + 0.5).clamp(0.0, 1.0);
         let pack_rz = (rz / GRASS_PATCH_SIZE + 0.5).clamp(0.0, 1.0);
-        let height_norm = ((blade_h - 0.28) / 0.34).clamp(0.0, 1.0);
+        let height_norm = ((blade_h - 0.34) / 0.38).clamp(0.0, 1.0);
 
         let base_vert = (positions.len() / 3) as u32;
 

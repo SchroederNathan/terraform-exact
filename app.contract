@@ -85,18 +85,17 @@ component Gladecraft
         // Top bar: Glade title, live reformation telemetry, and atmosphere/history controls.
         row testId="hud-top" position="absolute" top=(portrait ? 10 : 18) left=(portrait ? 10 : 20) right=(portrait ? 10 : 20) gap=10 align-items="center" justify-content="space-between" flex-wrap="wrap"
           row gap=10 align-items="center" padding=10 border-radius=14 background-color="#241e18cc"
-            text "Gladecraft" font-size=(portrait ? 16 : 18) font-weight=700 color="#f7e2b5" testId="brand"
-            if not portrait
-              text `${plural(hud.buildings, "build", "builds")} · ${plural(hud.arches, "arch", "arches")} · ${plural(hud.trees, "tree", "trees")}` font-size=13 font-variant-numeric="tabular-nums" color="#e8decb" testId="hud-stats"
+            text "Gladecraft" font-size=(portrait ? 15 : 18) font-weight=700 color="#f7e2b5" testId="brand"
+            text `${plural(hud.buildings, "build", "builds")} · ${plural(hud.arches, "arch", "arches")} · ${plural(hud.trees, "tree", "trees")}` font-size=(portrait ? 11 : 13) font-variant-numeric="tabular-nums" color="#e8decb" testId="hud-stats"
 
           row gap=8 align-items="center" flex-wrap="wrap"
             button press=cycleTime testId="btn-time" aria-label=`Time of day: ${hud.time_label}` padding=10 border-radius=12 background-color="#241e18cc"
               text hud.time_label font-size=13 color="#f7e2b5" testId="time-label"
-            button press=undo disabled=(not hud.can_undo) testId="btn-undo" aria-label="Undo" padding=10 border-radius=12 background-color=(hud.can_undo ? "#241e18cc" : "#241e1866")
-              text "Undo" font-size=13 color=(hud.can_undo ? "#faf5ea" : "#9c9385")
+            button press=undo disabled=(not hud.can_undo) testId="btn-undo" aria-label="Undo" padding=10 border-radius=12 background-color=(hud.can_undo ? "#241e18cc" : "#241e1888")
+              text "Undo" font-size=13 color=(hud.can_undo ? "#faf5ea" : "#bfb6a6")
             if not portrait
-              button press=redo disabled=(not hud.can_redo) testId="btn-redo" aria-label="Redo" padding=10 border-radius=12 background-color=(hud.can_redo ? "#241e18cc" : "#241e1866")
-                text "Redo" font-size=13 color=(hud.can_redo ? "#faf5ea" : "#9c9385")
+              button press=redo disabled=(not hud.can_redo) testId="btn-redo" aria-label="Redo" padding=10 border-radius=12 background-color=(hud.can_redo ? "#241e18cc" : "#241e1888")
+                text "Redo" font-size=13 color=(hud.can_redo ? "#faf5ea" : "#bfb6a6")
               button press=loadStarter testId="btn-starter" aria-label="Load starter glade" padding=10 border-radius=12 background-color="#241e18cc"
                 text "Glade" font-size=13 color="#e8decb"
               button press=clearGlade testId="btn-clear" aria-label="Clear meadow" padding=10 border-radius=12 background-color="#241e18cc"
@@ -120,9 +119,9 @@ component Gladecraft
               button press=toggleHelp testId="help-close" padding=8 border-radius=10 background-color="#e8b363"
                 text "Done" font-size=12 color="#241e18"
 
-        // Optional touch camera helper buttons on coarse/portrait devices.
+        // Optional touch camera helper buttons on coarse/portrait devices (placed high-right so zero palette overlap).
         if coarse or portrait
-          column testId="touch-cam" position="absolute" right=10 bottom=132 gap=6
+          column testId="touch-cam" position="absolute" right=10 top=116 gap=6
             row gap=6
               button press=orbitLeft testId="cam-left" aria-label="Orbit left" padding=10 border-radius=12 background-color="#241e18cc"
                 text "L" font-size=13 color="#faf5ea"

@@ -413,12 +413,12 @@ pub struct OrbitCamera {
 impl Default for OrbitCamera {
     fn default() -> Self {
         Self {
-            target_x: 0.0,
-            target_y: 0.7,
-            target_z: 0.0,
-            yaw: 0.62,
-            pitch: 0.56,
-            distance: 23.0,
+            target_x: -0.4,
+            target_y: 1.55,
+            target_z: 0.4,
+            yaw: 0.56,
+            pitch: 0.30,
+            distance: 19.8,
             dragging_orbit: false,
             last_pinch_dist: 0.0,
             last_two_center: [0.0, 0.0],

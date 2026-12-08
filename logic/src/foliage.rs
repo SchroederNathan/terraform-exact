@@ -106,8 +106,8 @@ impl FolSub {
         c_shade: [f32; 3],
         c_sun: [f32; 3],
     ) {
-        let rings = 6usize;
-        let segs = 9usize;
+        let rings = 9usize;
+        let segs = 14usize;
         let base_idx = (self.positions.len() / 3) as u32;
 
         for r in 0..=rings {
@@ -122,23 +122,23 @@ impl FolSub {
 
                 // Soft bumpy organic leaf-cluster silhouette perturbation.
                 let bump = 1.0
-                    + 0.14 * math::sin(theta * 3.0 + phi * 2.0 + seed)
-                    + 0.08 * math::cos(theta * 5.0 - phi * 3.0 + seed * 1.7);
+                    + 0.10 * math::sin(theta * 3.0 + phi * 2.0 + seed)
+                    + 0.06 * math::cos(theta * 5.0 - phi * 3.0 + seed * 1.7);
                 let pos = center + Vec3::new(dir.x * rx * bump, dir.y * ry * bump, dir.z * rz * bump);
 
                 // Blend local puff normal with macro canopy outward normal for soft painterly volume!
                 let macro_n = (pos - canopy_center).normalize_or_zero();
-                let n = (dir * 0.34 + macro_n * 0.66).normalize_or_zero();
+                let n = (dir * 0.28 + macro_n * 0.72).normalize_or_zero();
 
-                // Vertical sunlit crown gradient + bottom canopy ambient occlusion.
-                let sun_t = ((n.y * 0.6 + 0.55) + 0.15 * bump - 0.15).clamp(0.0, 1.0);
+                // Vertical sunlit crown gradient + rich deep bottom canopy ambient occlusion.
+                let sun_t = ((n.y * 0.65 + 0.52) + 0.12 * bump - 0.12).clamp(0.0, 1.0);
                 let col = [
                     math::lerp(c_shade[0], c_sun[0], sun_t),
                     math::lerp(c_shade[1], c_sun[1], sun_t),
                     math::lerp(c_shade[2], c_sun[2], sun_t),
                     1.0,
                 ];
-                self.vert(pos, n, [u * 2.2, v * 1.8], col);
+                self.vert(pos, n, [u * 1.6, v * 1.4], col);
             }
         }
 
@@ -223,29 +223,30 @@ fn add_tree(subs: &mut [FolSub; FMAT_COUNT], tree: &Tree, ground_y: f32) {
             subs[FMAT_BARK].push_branch(base, mid, [0.34 * s, 0.24 * s], 7, [bark_b, bark_t]);
             subs[FMAT_BARK].push_branch(mid, crown_base, [0.24 * s, 0.15 * s], 6, [bark_b, bark_t]);
 
-            // Spreading crooked oak boughs
+            // Spreading crooked oak boughs tucked cleanly inside billowing rich emerald leaf puffs
             let canopy_center = crown_base + Vec3::new(0.0, 1.25 * s, 0.0);
-            let shade = [0.16, 0.44, 0.16];
-            let sun = [0.58, 0.84, 0.28];
+            let shade = [0.06, 0.22, 0.07];
+            let sun = [0.34, 0.58, 0.14];
 
             for b in 0..4 {
                 let ang = rot + b as f32 * (std::f32::consts::TAU / 4.0) + hash_f(sd + b * 17) * 0.5;
                 let (sa, ca) = math::sin_cos(ang);
-                let reach = (1.15 + hash_f(sd + b * 29) * 0.55) * s;
-                let b_tip = crown_base + Vec3::new(sa * reach, (0.7 + hash_f(sd + b * 41) * 0.65) * s, ca * reach);
+                let reach = (1.02 + hash_f(sd + b * 29) * 0.42) * s;
+                let b_tip = crown_base + Vec3::new(sa * reach, (0.55 + hash_f(sd + b * 41) * 0.48) * s, ca * reach);
+                let b_end = crown_base + (b_tip - crown_base) * 0.72;
                 subs[FMAT_BARK].push_branch(
                     crown_base - Vec3::Y * 0.25 * s,
-                    b_tip,
+                    b_end,
                     [0.13 * s, 0.06 * s],
                     5,
                     [bark_b, bark_t],
                 );
-                let puff_r = (1.18 + hash_f(sd + b * 67) * 0.38) * s;
+                let puff_r = (1.18 + hash_f(sd + b * 67) * 0.36) * s;
                 subs[FMAT_CANOPY].push_leaf_puff(
-                    b_tip + Vec3::Y * 0.32 * s,
+                    b_tip + Vec3::Y * 0.28 * s,
                     canopy_center,
                     puff_r,
-                    puff_r * 0.78,
+                    puff_r * 0.80,
                     puff_r,
                     (sd + b * 13) as f32 * 0.7,
                     shade,
@@ -265,7 +266,7 @@ fn add_tree(subs: &mut [FolSub; FMAT_COUNT], tree: &Tree, ground_y: f32) {
             );
         }
         TreeKind::Birch => {
-            // Graceful white-silver storybook birch with warm sunlit golden-apricot & lime foliage!
+            // Graceful white-silver storybook birch with warm sunlit golden-amber foliage!
             let trunk_h = 3.1 * s;
             let bark_b = [1.18, 1.16, 1.12, 1.0];
             let bark_t = [1.45, 1.42, 1.38, 1.0];
@@ -275,8 +276,8 @@ fn add_tree(subs: &mut [FolSub; FMAT_COUNT], tree: &Tree, ground_y: f32) {
             subs[FMAT_BARK].push_branch(mid, top, [0.14 * s, 0.08 * s], 6, [bark_b, bark_t]);
 
             let canopy_center = top + Vec3::Y * 0.9 * s;
-            let shade = [0.68, 0.54, 0.16];
-            let sun = [1.0, 0.88, 0.34];
+            let shade = [0.46, 0.30, 0.06];
+            let sun = [0.88, 0.68, 0.16];
             for k in 0..4 {
                 let ang = rot + k as f32 * 1.57;
                 let (sa, ca) = math::sin_cos(ang);
@@ -309,8 +310,8 @@ fn add_tree(subs: &mut [FolSub; FMAT_COUNT], tree: &Tree, ground_y: f32) {
             let top = base + Vec3::new(lean_x * 0.25, trunk_h, lean_z * 0.25);
             subs[FMAT_BARK].push_branch(base, top, [0.22 * s, 0.14 * s], 6, [[0.7, 0.65, 0.6, 1.0], [0.85, 0.8, 0.75, 1.0]]);
             let canopy_center = base + Vec3::Y * 3.2 * s;
-            let shade = [0.14, 0.34, 0.22];
-            let sun = [0.36, 0.62, 0.34];
+            let shade = [0.05, 0.19, 0.11];
+            let sun = [0.20, 0.42, 0.20];
             let tiers: [(f32, f32, f32); 5] = [
                 (1.5, 0.92, 0.95),
                 (2.4, 0.82, 0.95),
@@ -332,37 +333,48 @@ fn add_tree(subs: &mut [FolSub; FMAT_COUNT], tree: &Tree, ground_y: f32) {
             }
         }
         TreeKind::Bush => {
-            // Lush flowering meadow shrub with rose-peach or cream blossom clusters!
-            let canopy_center = base + Vec3::Y * 0.45 * s;
-            let shade = [0.16, 0.42, 0.15];
-            let sun = [0.48, 0.78, 0.26];
-            for k in 0..3 {
-                let ang = rot + k as f32 * 2.1;
+            // Plump lush flowering garden shrub with dense overlapping emerald puffs & bright blossoms!
+            let canopy_center = base + Vec3::Y * 0.55 * s;
+            let shade = [0.07, 0.25, 0.08];
+            let sun = [0.30, 0.58, 0.15];
+            // Central full dome
+            subs[FMAT_CANOPY].push_leaf_puff(
+                base + Vec3::Y * 0.62 * s,
+                canopy_center,
+                0.78 * s,
+                0.62 * s,
+                0.78 * s,
+                sd as f32,
+                shade,
+                sun,
+            );
+            for k in 0..4 {
+                let ang = rot + k as f32 * 1.57;
                 let (sa, ca) = math::sin_cos(ang);
-                let off = Vec3::new(sa * 0.42 * s, (0.38 + 0.14 * (k % 2) as f32) * s, ca * 0.42 * s);
+                let off = Vec3::new(sa * 0.44 * s, (0.48 + 0.10 * (k % 2) as f32) * s, ca * 0.44 * s);
                 subs[FMAT_CANOPY].push_leaf_puff(
                     base + off,
                     canopy_center,
-                    0.66 * s,
-                    0.52 * s,
-                    0.66 * s,
+                    0.56 * s,
+                    0.46 * s,
+                    0.56 * s,
                     (sd + k * 17) as f32,
                     shade,
                     sun,
                 );
             }
-            // Delicate flowering blossom puffs peeking from the sunlit bush top!
+            // Delicate flowering blossom clusters peeking from the sunlit bush top!
             let bloom_pick = sd % 3;
             let (b_sh, b_su) = match bloom_pick {
-                0 => ([0.78, 0.30, 0.36], [1.0, 0.62, 0.66]), // wild rose
-                1 => ([0.84, 0.66, 0.22], [1.0, 0.92, 0.56]), // honeysuckle gold
-                _ => ([0.58, 0.44, 0.78], [0.88, 0.76, 1.0]), // lilac lavender
+                0 => ([0.84, 0.28, 0.36], [1.0, 0.64, 0.68]), // wild rose
+                1 => ([0.90, 0.68, 0.18], [1.0, 0.94, 0.52]), // honeysuckle gold
+                _ => ([0.60, 0.42, 0.84], [0.90, 0.78, 1.0]), // lilac lavender
             };
-            for k in 0..3 {
-                let ang = rot + 0.7 + k as f32 * 2.15;
+            for k in 0..4 {
+                let ang = rot + 0.5 + k as f32 * 1.57;
                 let (sa, ca) = math::sin_cos(ang);
-                let p = base + Vec3::new(sa * 0.48 * s, 0.74 * s, ca * 0.48 * s);
-                subs[FMAT_BLOSSOM].push_leaf_puff(p, canopy_center, 0.22 * s, 0.18 * s, 0.22 * s, k as f32, b_sh, b_su);
+                let p = base + Vec3::new(sa * 0.46 * s, (0.82 + 0.12 * (k % 2) as f32) * s, ca * 0.46 * s);
+                subs[FMAT_BLOSSOM].push_leaf_puff(p, canopy_center, 0.19 * s, 0.16 * s, 0.19 * s, k as f32, b_sh, b_su);
             }
         }
     }
@@ -474,13 +486,13 @@ pub fn build_foliage_model(state: &GladeState) -> Option<Model> {
             name: "tree_canopy".into(),
             base_color: [1.0, 1.0, 1.0, 1.0],
             metallic: 0.0,
-            roughness: 0.80,
-            rim: 0.34,
-            sheen_color: [0.42, 0.65, 0.22],
-            sheen_roughness: 0.68,
+            roughness: 0.86,
+            rim: 0.22,
+            sheen_color: [0.30, 0.50, 0.14],
+            sheen_roughness: 0.72,
             base_color_texture: Some(3),
             normal_texture: Some(4),
-            normal_scale: 0.9,
+            normal_scale: 0.42,
             ..Default::default()
         },
         MaterialData {
@@ -536,40 +548,40 @@ pub fn build_foliage_model(state: &GladeState) -> Option<Model> {
 /// and flowering bushes hugging the hillsides, pond bank, and archway approaches.
 pub fn populate_starter_foliage(g: &mut GladeState) {
     let placements: [(f32, f32, f32, TreeKind); 30] = [
-        // Framing Oaks & Golden Birches on the rolling hills behind the cottage
-        (-9.6, -7.2, 1.28, TreeKind::Oak),
-        (-6.2, -9.4, 1.15, TreeKind::Birch),
-        (-1.8, -8.8, 1.32, TreeKind::Oak),
-        (3.4, -9.2, 1.12, TreeKind::Cypress),
-        (5.6, -8.1, 1.24, TreeKind::Oak),
-        (8.8, -6.5, 1.18, TreeKind::Birch),
-        (11.4, -2.8, 1.30, TreeKind::Oak),
-        (12.2, 2.4, 1.14, TreeKind::Cypress),
-        // Cozy overhanging oak + flowering shrubs beside the pond!
-        (9.2, 5.2, 1.26, TreeKind::Oak),
-        (7.4, 8.6, 1.05, TreeKind::Birch),
-        (2.8, 9.4, 1.18, TreeKind::Oak),
-        (-3.2, 10.6, 1.22, TreeKind::Oak),
-        (-8.6, 9.8, 1.15, TreeKind::Birch),
-        (-12.4, 4.2, 1.30, TreeKind::Oak),
-        (-11.8, -1.6, 1.16, TreeKind::Cypress),
-        (-12.8, -6.4, 1.25, TreeKind::Oak),
+        // Framing Oaks, Golden Birches & Cypresses on the hills behind & flanking the cottage
+        (-10.2, -6.8, 1.25, TreeKind::Oak),
+        (-6.8, -9.6, 1.18, TreeKind::Birch),
+        (-2.2, -9.2, 1.30, TreeKind::Oak),
+        (2.8, -9.8, 1.15, TreeKind::Cypress),
+        (5.6, -8.4, 1.24, TreeKind::Oak),
+        (8.8, -6.5, 1.20, TreeKind::Birch),
+        (11.6, -2.4, 1.28, TreeKind::Oak),
+        (12.8, 2.2, 1.16, TreeKind::Cypress),
+        // Scenic overhanging birch & oak framing the far east side of the pond (keeps front pond vista completely open!)
+        (16.2, 1.8, 1.24, TreeKind::Oak),
+        (16.8, 7.6, 1.16, TreeKind::Birch),
+        (18.0, 12.2, 1.22, TreeKind::Oak),
+        (-9.6, 10.4, 1.15, TreeKind::Birch),
+        (-12.6, 5.2, 1.28, TreeKind::Oak),
+        (-12.0, -1.4, 1.18, TreeKind::Cypress),
+        (-13.2, -6.2, 1.25, TreeKind::Oak),
+        (-16.2, -10.8, 1.42, TreeKind::Oak),
         // Distant outer meadow grove silhouettes for rich horizon depth
-        (-15.5, -12.0, 1.45, TreeKind::Oak),
-        (-6.0, -15.5, 1.40, TreeKind::Cypress),
-        (6.8, -14.8, 1.42, TreeKind::Oak),
-        (15.2, -9.5, 1.38, TreeKind::Birch),
-        (16.0, 8.2, 1.40, TreeKind::Oak),
-        (-15.2, 11.5, 1.36, TreeKind::Oak),
-        // Flowering garden bushes nestled organically around the cottage, archway & pond!
-        (-5.8, 2.6, 0.92, TreeKind::Bush),
-        (-1.4, 5.8, 0.88, TreeKind::Bush),
-        (2.4, -3.2, 0.96, TreeKind::Bush),
-        (-7.4, -4.6, 1.02, TreeKind::Bush),
-        (4.2, 1.1, 0.85, TreeKind::Bush),
-        (7.6, 2.4, 0.94, TreeKind::Bush),
-        (-4.6, 6.2, 0.86, TreeKind::Bush),
-        (0.6, -5.2, 0.95, TreeKind::Bush),
+        (-11.8, -14.2, 1.38, TreeKind::Birch),
+        (-5.4, -15.6, 1.38, TreeKind::Cypress),
+        (6.8, -15.0, 1.40, TreeKind::Oak),
+        (15.2, -9.5, 1.36, TreeKind::Birch),
+        (16.6, 7.6, 1.38, TreeKind::Oak),
+        (-15.8, 11.2, 1.34, TreeKind::Oak),
+        // Flowering garden bushes nestled organically around the cottage, archway, fence & pond!
+        (-5.8, 2.6, 0.88, TreeKind::Bush),
+        (-1.2, 5.9, 0.84, TreeKind::Bush),
+        (2.5, -3.1, 0.92, TreeKind::Bush),
+        (-7.4, -4.6, 0.96, TreeKind::Bush),
+        (4.1, 0.9, 0.80, TreeKind::Bush),
+        (8.2, 2.8, 0.90, TreeKind::Bush),
+        (-4.8, 6.4, 0.82, TreeKind::Bush),
+        (0.6, -5.2, 0.92, TreeKind::Bush),
     ];
 
     for (idx, (x, z, scale, kind)) in placements.into_iter().enumerate() {

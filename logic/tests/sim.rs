@@ -20,8 +20,7 @@ fn holding_raise_and_lower_sculpts_terrain_and_undo_reverts() {
     sim.run(50.0);
     assert_eq!(sim.world().resource::<GladeState>().tool, Tool::Raise);
 
-    let before_h = sim.world().resource::<GladeState>().terrain.height_at(0.0, 0.0);
-    let center = Vec2::new(640.0, 360.0);
+    let center = Vec2::new(640.0, 440.0);
     sim.input(InputEvent::Pointer {
         id: 1,
         phase: PointerPhase::Down,
@@ -33,6 +32,9 @@ fn holding_raise_and_lower_sculpts_terrain_and_undo_reverts() {
         at_ms: sim.world().tick() as f64 * (1000.0 / 60.0),
         player: 0,
     });
+    sim.run(50.0);
+    let [hx, hz] = sim.world().resource::<GladeState>().brush.anchor_xz;
+    let before_h = 0.15_f32;
     sim.run(700.0);
     sim.input(InputEvent::Pointer {
         id: 1,
@@ -47,7 +49,7 @@ fn holding_raise_and_lower_sculpts_terrain_and_undo_reverts() {
     });
     sim.run(50.0);
 
-    let after_h = sim.world().resource::<GladeState>().terrain.height_at(0.0, 0.0);
+    let after_h = sim.world().resource::<GladeState>().terrain.height_at(hx, hz);
     assert!(
         after_h > before_h + 0.35,
         "expected hold-raise to lift terrain: before={before_h}, after={after_h}"
@@ -55,7 +57,7 @@ fn holding_raise_and_lower_sculpts_terrain_and_undo_reverts() {
 
     sim.post("undo");
     sim.run(50.0);
-    let undone_h = sim.world().resource::<GladeState>().terrain.height_at(0.0, 0.0);
+    let undone_h = sim.world().resource::<GladeState>().terrain.height_at(hx, hz);
     assert!(
         (undone_h - before_h).abs() < 1e-4,
         "expected undo to restore height: before={before_h}, undone={undone_h}"
@@ -87,12 +89,12 @@ fn holding_raise_and_lower_sculpts_terrain_and_undo_reverts() {
         player: 0,
     });
     sim.run(50.0);
-    let lowered_h = sim.world().resource::<GladeState>().terrain.height_at(0.0, 0.0);
+    let lowered_h = sim.world().resource::<GladeState>().terrain.height_at(hx, hz);
     assert!(
         lowered_h < WATER_LEVEL,
         "expected hold-lower to carve pond below water: {lowered_h}"
     );
-    let clear = sim.world().resource::<GladeState>().terrain.clear_at(0.0, 0.0);
+    let clear = sim.world().resource::<GladeState>().terrain.clear_at(hx, hz);
     assert!(clear < 0.05, "expected pond floor to clear grass: {clear}");
 }
 

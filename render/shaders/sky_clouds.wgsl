@@ -1,6 +1,6 @@
-// Stylized storybook sky dome + true 3D volumetric raymarched clouds with
-// Beer-Lambert extinction, Henyey-Greenstein silver lining, powder multi-scattering,
-// and Time-of-Day atmosphere harmonization.
+// Stylized storybook sky dome + crisp billowing 3D volumetric raymarched cumulus clouds
+// with distinct sky breaks, Beer-Lambert self-shadowing, Henyey-Greenstein silver lining,
+// powder multi-scattering, and Time-of-Day atmosphere harmonization.
 
 struct GladeUniform {
     time_world: vec4<f32>,
@@ -32,26 +32,58 @@ fn hg_phase(cos_theta: f32, g: f32) -> f32 {
     return (1.0 - g2) / (4.0 * 3.14159265 * pow(denom, 1.5));
 }
 
+fn sky_hash2(p: vec2<f32>) -> f32 {
+    let q = fract(p * vec2<f32>(127.1, 311.7));
+    let r = q + dot(q, q + 34.5);
+    return fract(r.x * r.y);
+}
+
+fn sky_noise2(p: vec2<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let s = f * f * (3.0 - 2.0 * f);
+    let a = sky_hash2(i);
+    let b = sky_hash2(i + vec2<f32>(1.0, 0.0));
+    let c = sky_hash2(i + vec2<f32>(0.0, 1.0));
+    let d = sky_hash2(i + vec2<f32>(1.0, 1.0));
+    return mix(mix(a, b, s.x), mix(c, d, s.x), s.y);
+}
+
 fn sample_cloud_density(pos: vec3<f32>, h_norm: f32) -> f32 {
     let t = glade.time_world.x;
-    let drift = vec3<f32>(t * 0.42, 0.0, t * 0.21);
-    let p = (pos + drift) * 0.0085;
-    let base_sample = textureSampleLevel(cloud_vol, cloud_samp, p, 0.0);
-    let detail_sample = textureSampleLevel(cloud_vol, cloud_samp, p * 2.65 + vec3<f32>(0.21, -t * 0.004, 0.14), 0.0);
+    let drift = vec3<f32>(t * 0.95, 0.0, t * 0.38);
+    let wp = pos + drift;
 
-    // Cumulus vertical profile: flat soft bottoms, puffy billowing rounded tops.
-    let bottom_fade = smoothstep(0.0, 0.22, h_norm);
-    let top_fade = 1.0 - smoothstep(0.55, 1.0, h_norm);
+    // 2D macro cloud-island weather map tuned so 3-5 sculpted towering cumulus clouds
+    // always frame the glade skyline with crisp clear-sky breaks between them!
+    let w_uv = wp.xz * 0.0165 + vec2<f32>(1.45, -0.82);
+    let w1 = sky_noise2(w_uv);
+    let w2 = sky_noise2(w_uv * 2.15 + vec2<f32>(5.2, -3.7));
+    let weather = smoothstep(0.37, 0.68, w1 * 0.66 + w2 * 0.34);
+    if weather < 0.01 {
+        return 0.0;
+    }
+
+    // Distinct cumulus dome vertical profile: crisp soft flat bases, towering puffy crowns.
+    let top_h = mix(0.48, 1.0, weather);
+    let bottom_fade = smoothstep(0.0, 0.14, h_norm);
+    let top_fade = 1.0 - smoothstep(top_h * 0.56, top_h, h_norm);
     let height_env = bottom_fade * top_fade;
+    if height_env < 0.01 {
+        return 0.0;
+    }
 
-    let base_shape = base_sample.r * 0.72 + base_sample.g * 0.28;
-    let coverage = glade.env_params.z;
-    var d = smoothstep(1.0 - coverage * 0.92, 0.95, base_shape * height_env * 1.48);
+    let p = wp * 0.018;
+    let base_s = textureSampleLevel(cloud_vol, cloud_samp, p, 0.0);
+    let detail_s = textureSampleLevel(cloud_vol, cloud_samp, p * 2.75 + vec3<f32>(0.17, -t * 0.005, 0.23), 0.0);
 
-    // Carve delicate wispy billowing edges using 3D Worley erosion.
-    let erode = (1.0 - (detail_sample.g * 0.65 + detail_sample.b * 0.35)) * 0.34;
-    d = max(d - erode * (1.0 - d * 0.55), 0.0);
-    return d;
+    let billow = base_s.r * 0.65 + base_s.g * 0.35;
+    var d = smoothstep(0.28, 0.72, billow * weather * height_env * 2.35);
+
+    // Sculpt fluffy Ghibli/Tiny Glade cauliflower billows along edges.
+    let erode = (1.0 - (detail_s.g * 0.62 + detail_s.b * 0.38)) * 0.32;
+    d = max(d - erode * (1.0 - d * 0.45), 0.0);
+    return d * 1.45;
 }
 
 @fragment fn sky_fs(input: SkyOut) -> @location(0) vec4<f32> {
@@ -63,39 +95,39 @@ fn sample_cloud_density(pos: vec3<f32>, h_norm: f32) -> f32 {
     let up = clamp(rd.y, 0.0, 1.0);
     let tod = glade.env_params.y;
 
-    // Rich storybook sky gradient matching the engine's Environment lighting.
+    // Rich storybook clear sky gradient behind the clouds.
     let zenith = frame.zenith_ambient.xyz;
     let horizon = frame.horizon_disc.xyz;
     let ground = frame.ground_exposure.xyz;
 
-    var sky = mix(horizon, zenith, pow(up, 0.58));
+    var sky = mix(horizon, zenith, pow(up, 0.42));
     if rd.y < 0.0 {
         sky = mix(horizon, ground * 0.85, clamp(-rd.y * 3.5, 0.0, 1.0));
     }
 
-    // Warm painterly horizon glow band toward the sun.
-    let sun_glow = pow(max(sun_cos, 0.0), 6.0) * (1.0 - up * 0.65);
-    let sun_halo = pow(max(sun_cos, 0.0), 48.0);
+    // Warm painterly sun halo & disc.
+    let sun_glow = pow(max(sun_cos, 0.0), 5.0) * (1.0 - up * 0.55);
+    let sun_halo = pow(max(sun_cos, 0.0), 42.0);
     let sun_disc = smoothstep(0.9982, 0.9994, sun_cos);
-    let warm_tint = select(vec3<f32>(1.0, 0.78, 0.45), vec3<f32>(0.75, 0.84, 1.0), tod > 2.5);
-    sky += warm_tint * sun_glow * 0.42;
-    sky += frame.sun_color_count.xyz * sun_halo * 0.55;
-    sky += frame.sun_color_count.xyz * sun_disc * 3.2;
+    let warm_tint = select(vec3<f32>(1.0, 0.78, 0.44), vec3<f32>(0.72, 0.84, 1.0), tod > 2.5);
+    sky += warm_tint * sun_glow * 0.38;
+    sky += frame.sun_color_count.xyz * sun_halo * 0.50;
+    sky += frame.sun_color_count.xyz * sun_disc * 3.4;
 
-    // Subtle twinkling stars in Twilight mode.
-    if tod > 2.5 && rd.y > 0.06 {
-        let star_uv = floor((rd.xz / max(rd.y + 0.15, 0.15)) * 165.0);
-        let h = fract(sin(dot(star_uv, vec2<f32>(12.9898, 78.233))) * 43758.5453);
-        let star = smoothstep(0.994, 0.9995, h) * smoothstep(0.06, 0.35, rd.y);
-        let twinkle = 0.7 + 0.3 * sin(glade.time_world.x * 2.5 + h * 40.0);
-        sky += vec3<f32>(0.85, 0.92, 1.0) * star * twinkle * 1.1;
+    // Crisp twinkling stars in Twilight sky breaks!
+    if tod > 2.5 && rd.y > 0.04 {
+        let star_uv = floor((rd.xz / max(rd.y + 0.14, 0.14)) * 175.0);
+        let h = sky_hash2(star_uv);
+        let star = smoothstep(0.993, 0.9994, h) * smoothstep(0.04, 0.30, rd.y);
+        let twinkle = 0.72 + 0.28 * sin(glade.time_world.x * 2.5 + h * 40.0);
+        sky += vec3<f32>(0.90, 0.95, 1.0) * star * twinkle * 1.4;
     }
 
-    // Volumetric 3D raymarched clouds aloft (curved planetary shell for lush horizon wrap).
-    if rd.y > 0.015 {
-        let earth_r = 920.0;
-        let cloud_min = 34.0;
-        let cloud_max = 66.0;
+    // Volumetric 3D raymarched cumulus clouds aloft (sculpted fluffy domes against clear sky!).
+    if rd.y > 0.008 {
+        let earth_r = 420.0;
+        let cloud_min = 14.0;
+        let cloud_max = 38.0;
         let center = vec3<f32>(0.0, -earth_r, 0.0);
         let ro = vec3<f32>(frame.camera_alpha.x, max(frame.camera_alpha.y, 1.0), frame.camera_alpha.z);
         let oc = ro - center;
@@ -108,23 +140,24 @@ fn sample_cloud_density(pos: vec3<f32>, h_norm: f32) -> f32 {
         let disc0 = max(b_dot * b_dot - c0, 0.0);
         let disc1 = max(b_dot * b_dot - c1, 0.0);
         let t_start = max(-b_dot + sqrt(disc0), 0.0);
-        let t_end = min(-b_dot + sqrt(disc1), 540.0);
+        let t_end = min(-b_dot + sqrt(disc1), 340.0);
 
         if t_end > t_start {
-            let steps = 32;
+            let steps = 40;
             let dt = (t_end - t_start) / f32(steps);
             let jitter = ign(input.clip.xy);
             var t = t_start + dt * jitter;
 
-            let phase = mix(hg_phase(sun_cos, 0.62), hg_phase(sun_cos, -0.22), 0.32);
-            let lit_sun = frame.sun_color_count.xyz * select(1.45, 0.75, tod > 2.5);
-            let shadow_ambient = mix(zenith * 0.85, horizon * 0.95, 0.42) * select(0.78, 0.45, tod > 2.5);
+            let phase = mix(hg_phase(sun_cos, 0.65), hg_phase(sun_cos, -0.25), 0.30);
+            // Bright creamy-white sunlit tops & cool lavender-blue shadowed bellies!
+            let crown_sun = mix(vec3<f32>(1.0, 0.98, 0.94), frame.sun_color_count.xyz, 0.55) * select(2.35, 0.92, tod > 2.5);
+            let belly_amb = mix(zenith * 0.68, horizon * 0.85, 0.35) * select(0.86, 0.45, tod > 2.5);
 
             var transmittance = 1.0;
             var scattered = vec3<f32>(0.0);
 
             for (var s = 0; s < steps; s = s + 1) {
-                if transmittance < 0.025 {
+                if transmittance < 0.02 {
                     break;
                 }
                 let pos = ro + rd * t;
@@ -132,24 +165,22 @@ fn sample_cloud_density(pos: vec3<f32>, h_norm: f32) -> f32 {
                 let h_norm = clamp((alt - cloud_min) / (cloud_max - cloud_min), 0.0, 1.0);
                 let density = sample_cloud_density(pos, h_norm);
 
-                if density > 0.004 {
-                    // 4-step sun light march through the volume for genuine self-shadowing!
+                if density > 0.005 {
                     var sun_od = 0.0;
-                    let l_step = 4.6;
+                    let l_step = 4.2;
                     for (var ls = 1; ls <= 4; ls = ls + 1) {
                         let lp = pos + sun_dir * (l_step * f32(ls));
                         let l_alt = length(lp - center) - earth_r;
                         let lh = clamp((l_alt - cloud_min) / (cloud_max - cloud_min), 0.0, 1.0);
                         sun_od += sample_cloud_density(lp, lh) * l_step;
                     }
-                    // Multi-scattering Beer + Powder approximation for creamy Ghibli/Tiny Glade clouds.
-                    let beer = exp(-sun_od * 0.42);
-                    let powder = 1.0 - exp(-sun_od * 0.95);
-                    let direct_e = max(beer, exp(-sun_od * 0.14) * 0.32) * (0.65 + 0.55 * powder);
-                    let amb_e = mix(0.45, 1.12, h_norm);
+                    let beer = exp(-sun_od * 0.55);
+                    let powder = 1.0 - exp(-sun_od * 1.25);
+                    let direct_e = max(beer, exp(-sun_od * 0.16) * 0.38) * (0.72 + 0.60 * powder);
+                    let height_lift = mix(0.42, 1.25, h_norm);
 
-                    let light_in = lit_sun * direct_e * (0.42 + 1.85 * phase) + shadow_ambient * amb_e;
-                    let sigma = density * 0.145;
+                    let light_in = crown_sun * direct_e * (0.55 + 1.85 * phase) + belly_amb * height_lift;
+                    let sigma = density * 0.34;
                     let step_trans = exp(-sigma * dt);
                     scattered += transmittance * light_in * (1.0 - step_trans);
                     transmittance *= step_trans;
@@ -157,11 +188,10 @@ fn sample_cloud_density(pos: vec3<f32>, h_norm: f32) -> f32 {
                 t += dt;
             }
 
-            // Aerial perspective: distant horizon clouds softly melt into the warm mist.
-            let horizon_blend = smoothstep(0.018, 0.14, rd.y);
+            let horizon_blend = smoothstep(0.012, 0.09, rd.y);
             let cloud_alpha = (1.0 - transmittance) * horizon_blend;
             let cloud_col = scattered / max(1.0 - transmittance, 0.0001);
-            let misted = mix(horizon, cloud_col, smoothstep(0.015, 0.22, rd.y));
+            let misted = mix(horizon, cloud_col, smoothstep(0.01, 0.16, rd.y));
             sky = mix(sky, misted, cloud_alpha);
         }
     }

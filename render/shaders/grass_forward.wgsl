@@ -21,7 +21,7 @@ struct GrassOut {
     let slot = draw.transform;
     let base = pose(slot).p;
 
-    let patch_size = 2.4;
+    let patch_size = 2.25;
     let root_lx = (color.r - 0.5) * patch_size;
     let root_lz = (color.g - 0.5) * patch_size;
     let root_wx = base.x + root_lx;
@@ -102,14 +102,14 @@ struct GrassOut {
     let sun_col = frame.sun_color_count.xyz * frame.sun_direction_illuminance.w;
     let view_dir = view_direction(v.world);
 
-    // Rich Tiny Glade meadow palette: deep cool mossy roots -> vibrant emerald -> warm sunlit tips.
+    // Rich Tiny Glade meadow palette: deep mossy roots -> vibrant lush emerald -> warm sunlit tips.
     let patch_n = glade_noise2(v.world.xz * 0.16);
-    let root_col = vec3<f32>(0.032, 0.11, 0.024);
-    let mid_col = mix(vec3<f32>(0.085, 0.27, 0.042), vec3<f32>(0.145, 0.34, 0.055), patch_n);
-    let tip_col = mix(vec3<f32>(0.24, 0.48, 0.075), vec3<f32>(0.38, 0.56, 0.11), blade_hash * 0.5 + patch_n * 0.5);
+    let root_col = vec3<f32>(0.036, 0.14, 0.032);
+    let mid_col = mix(vec3<f32>(0.095, 0.34, 0.052), vec3<f32>(0.175, 0.42, 0.068), patch_n);
+    let tip_col = mix(vec3<f32>(0.26, 0.56, 0.092), vec3<f32>(0.42, 0.65, 0.125), blade_hash * 0.5 + patch_n * 0.5);
 
-    var albedo = mix(root_col, mid_col, smoothstep(0.0, 0.48, t_h));
-    albedo = mix(albedo, tip_col, smoothstep(0.42, 1.0, t_h));
+    var albedo = mix(root_col, mid_col, smoothstep(0.0, 0.46, t_h));
+    albedo = mix(albedo, tip_col, smoothstep(0.40, 1.0, t_h));
 
     // Delicate wildflowers blooming on ~4.5% of tall meadow tips (daisies, buttercups, poppies, lavender).
     if blade_hash > 0.952 && blade_scale > 0.72 && t_h > 0.74 {
@@ -137,7 +137,7 @@ struct GrassOut {
     let back_dot = pow(clamp(dot(-view_dir, sun_dir), 0.0, 1.0), 3.0);
     let sss = sun_col * back_dot * t_h * shad * 0.24 * vec3<f32>(0.72, 0.95, 0.25);
 
-    let env_light = environment(n.y) * frame.zenith_ambient.w * 0.76;
+    let env_light = (environment(n.y) * frame.zenith_ambient.w * 0.92) + vec3<f32>(0.05, 0.08, 0.06);
     let direct = sun_col * ndl * shad / 3.14159265;
     let lit = (albedo * (env_light + direct) + sss) * root_ao;
 

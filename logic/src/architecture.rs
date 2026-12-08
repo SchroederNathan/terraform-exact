@@ -74,14 +74,25 @@ impl SubMesh {
         idx
     }
 
-    /// Adds a counter-clockwise quad `[v0, v1, v2, v3]` facing outward along `(v1-v0) x (v2-v0)`.
-    fn push_quad(&mut self, pts: [Vec3; 4], uv_scale: f32, c_bot: [f32; 4], c_top: [f32; 4]) {
+    /// Adds a counter-clockwise quad `[v0, v1, v2, v3]`; if `require_up` is true, flips winding if normal points down.
+    fn push_quad_oriented(
+        &mut self,
+        pts: [Vec3; 4],
+        uv_scale: f32,
+        c_bot: [f32; 4],
+        c_top: [f32; 4],
+        require_up: bool,
+    ) {
         let [v0, v1, v2, v3] = pts;
         let e1 = v1 - v0;
         let e2 = v2 - v0;
-        let n = e1.cross(e2).normalize_or_zero();
+        let mut n = e1.cross(e2).normalize_or_zero();
         if n.length_squared() < 1e-6 {
             return;
+        }
+        let flip = require_up && n.y < 0.0;
+        if flip {
+            n = -n;
         }
         let w = e1.length() * uv_scale;
         let h = (v3 - v0).length() * uv_scale;
@@ -89,7 +100,15 @@ impl SubMesh {
         let i1 = self.push_vert(v1, n, [w, h], c_bot);
         let i2 = self.push_vert(v2, n, [w, 0.0], c_top);
         let i3 = self.push_vert(v3, n, [0.0, 0.0], c_top);
-        self.indices.extend_from_slice(&[i0, i1, i2, i0, i2, i3]);
+        if flip {
+            self.indices.extend_from_slice(&[i0, i2, i1, i0, i3, i2]);
+        } else {
+            self.indices.extend_from_slice(&[i0, i1, i2, i0, i2, i3]);
+        }
+    }
+
+    fn push_quad(&mut self, pts: [Vec3; 4], uv_scale: f32, c_bot: [f32; 4], c_top: [f32; 4]) {
+        self.push_quad_oriented(pts, uv_scale, c_bot, c_top, false);
     }
 
     fn push_tri(&mut self, pts: [Vec3; 3], uvs: [[f32; 2]; 3], c: [f32; 4]) {
@@ -607,8 +626,8 @@ impl ArchBuilder {
             let r_l = xform(-rx, y_peak, 0.0);
             let r_r = xform(rx, y_peak, 0.0);
 
-            self.meshes[roof_mat].push_quad([p_fl, p_fr, r_r, r_l], 0.58, roof_bot, roof_top);
-            self.meshes[roof_mat].push_quad([p_br, p_bl, r_l, r_r], 0.58, roof_bot, roof_top);
+            self.meshes[roof_mat].push_quad_oriented([p_fl, p_fr, r_r, r_l], 0.58, roof_bot, roof_top, true);
+            self.meshes[roof_mat].push_quad_oriented([p_br, p_bl, r_l, r_r], 0.58, roof_bot, roof_top, true);
 
             // Solid roof soffit / bargeboard undersides so roofs look thick & crafted from below.
             let p_fl_u = xform(-rx, y_eave - thick, rz);
@@ -654,8 +673,8 @@ impl ArchBuilder {
             let r_f = xform(0.0, y_peak, rz);
             let r_b = xform(0.0, y_peak, -rz);
 
-            self.meshes[roof_mat].push_quad([p_fr, p_br, r_b, r_f], 0.58, roof_bot, roof_top);
-            self.meshes[roof_mat].push_quad([p_bl, p_fl, r_f, r_b], 0.58, roof_bot, roof_top);
+            self.meshes[roof_mat].push_quad_oriented([p_fr, p_br, r_b, r_f], 0.58, roof_bot, roof_top, true);
+            self.meshes[roof_mat].push_quad_oriented([p_bl, p_fl, r_f, r_b], 0.58, roof_bot, roof_top, true);
 
             let p_fl_u = xform(-rx, y_eave - thick, rz);
             let p_fr_u = xform(rx, y_eave - thick, rz);
@@ -701,48 +720,93 @@ impl ArchBuilder {
         wall_mat: usize,
         roof_mat: usize,
     ) {
-        // Rotate local frame so high side is always along -Z, sloping down to +Z.
-        let extra_yaw = match high_face {
-            0 => std::f32::consts::PI,
-            1 => 0.0,
-            2 => -std::f32::consts::FRAC_PI_2,
-            _ => std::f32::consts::FRAC_PI_2,
-        };
-        let (lh_w, lh_d) = if high_face >= 2 { (hd, hw) } else { (hw, hd) };
-        let tot_yaw = yaw + extra_yaw;
-        let (s, c) = math::sin_cos(tot_yaw);
+        let (s, c) = math::sin_cos(yaw);
         let xform = |lx: f32, y: f32, lz: f32| Vec3::new(cx + lx * c - lz * s, y, cz + lx * s + lz * c);
 
-        let ov = 0.30;
+        let ov = 0.28;
         let y_low = base_y - 0.12;
         let y_high = base_y + roof_h;
-        let roof_bot = [0.82, 0.80, 0.78, 1.0];
+        let thick = 0.12;
+        let roof_bot = [0.84, 0.82, 0.80, 1.0];
         let roof_top = [1.0, 0.99, 0.97, 1.0];
         let wall_col = [0.94, 0.92, 0.89, 1.0];
 
-        let p_fl = xform(-(lh_w + ov), y_low, lh_d + ov);
-        let p_fr = xform(lh_w + ov, y_low, lh_d + ov);
-        let p_br = xform(lh_w + ov, y_high, -lh_d);
-        let p_bl = xform(-(lh_w + ov), y_high, -lh_d);
-        self.meshes[roof_mat].push_quad([p_fl, p_fr, p_br, p_bl], 0.58, roof_bot, roof_top);
+        // Compute the 4 corners explicitly in building local space (0=+Z, 1=-Z, 2=+X, 3=-X high side)
+        // so there is zero angle-sign ambiguity.
+        // Order: [low_a, low_b, high_b, high_a] for the sloped shingle plane, plus matching wall loft corners.
+        let (low_a, low_b, high_b, high_a, w_la, w_lb, w_hb, w_ha) = match high_face {
+            0 => (
+                // High along +Z, slopes down to -Z
+                (-hw - ov, -hd - ov),
+                (hw + ov, -hd - ov),
+                (hw + ov, hd),
+                (-hw - ov, hd),
+                (-hw, -hd),
+                (hw, -hd),
+                (hw, hd),
+                (-hw, hd),
+            ),
+            1 => (
+                // High along -Z, slopes down to +Z
+                (-hw - ov, hd + ov),
+                (hw + ov, hd + ov),
+                (hw + ov, -hd),
+                (-hw - ov, -hd),
+                (-hw, hd),
+                (hw, hd),
+                (hw, -hd),
+                (-hw, -hd),
+            ),
+            2 => (
+                // High along +X, slopes down to -X
+                (-hw - ov, -hd - ov),
+                (-hw - ov, hd + ov),
+                (hw, hd + ov),
+                (hw, -hd - ov),
+                (-hw, -hd),
+                (-hw, hd),
+                (hw, hd),
+                (hw, -hd),
+            ),
+            _ => (
+                // High along -X, slopes down to +X
+                (hw + ov, -hd - ov),
+                (hw + ov, hd + ov),
+                (-hw, hd + ov),
+                (-hw, -hd - ov),
+                (hw, -hd),
+                (hw, hd),
+                (-hw, hd),
+                (-hw, -hd),
+            ),
+        };
 
-        let p_fl_u = xform(-(lh_w + ov), y_low - 0.11, lh_d + ov);
-        let p_fr_u = xform(lh_w + ov, y_low - 0.11, lh_d + ov);
-        let p_br_u = xform(lh_w + ov, y_high - 0.11, -lh_d);
-        let p_bl_u = xform(-(lh_w + ov), y_high - 0.11, -lh_d);
-        self.meshes[MAT_TIMBER].push_quad([p_fr_u, p_fl_u, p_bl_u, p_br_u], 0.7, roof_bot, roof_bot);
-        self.meshes[MAT_TIMBER].push_quad([p_fl_u, p_fr_u, p_fr, p_fl], 0.8, roof_bot, roof_top);
+        let p0 = xform(low_a.0, y_low, low_a.1);
+        let p1 = xform(low_b.0, y_low, low_b.1);
+        let p2 = xform(high_b.0, y_high, high_b.1);
+        let p3 = xform(high_a.0, y_high, high_a.1);
+        self.meshes[roof_mat].push_quad_oriented([p0, p1, p2, p3], 0.60, roof_bot, roof_top, true);
 
-        // Triangular side walls closing the sloped lean-to loft.
-        let r0 = xform(lh_w, base_y, lh_d);
-        let r1 = xform(lh_w, base_y, -lh_d);
-        let r2 = xform(lh_w, y_high - 0.04, -lh_d);
-        self.meshes[wall_mat].push_tri([r0, r1, r2], [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0]], wall_col);
+        let u0 = xform(low_a.0, y_low - thick, low_a.1);
+        let u1 = xform(low_b.0, y_low - thick, low_b.1);
+        let u2 = xform(high_b.0, y_high - thick, high_b.1);
+        let u3 = xform(high_a.0, y_high - thick, high_a.1);
+        self.meshes[MAT_TIMBER].push_quad([u0, u1, p1, p0], 0.8, roof_bot, roof_top);
+        self.meshes[MAT_TIMBER].push_quad([u1, u2, p2, p1], 0.8, roof_bot, roof_top);
+        self.meshes[MAT_TIMBER].push_quad([u3, u0, p0, p3], 0.8, roof_bot, roof_top);
 
-        let l0 = xform(-lh_w, base_y, -lh_d);
-        let l1 = xform(-lh_w, base_y, lh_d);
-        let l2 = xform(-lh_w, y_high - 0.04, -lh_d);
-        self.meshes[wall_mat].push_tri([l0, l1, l2], [[0.0, 1.0], [1.0, 1.0], [0.0, 0.0]], wall_col);
+        // Two triangular loft end walls closing the sloped lean-to roof cleanly!
+        let a0 = xform(w_la.0, base_y, w_la.1);
+        let a1 = xform(w_ha.0, base_y, w_ha.1);
+        let a2 = xform(w_ha.0, y_high - 0.04, w_ha.1);
+        self.meshes[wall_mat].push_tri([a0, a1, a2], [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0]], wall_col);
+        self.meshes[wall_mat].push_tri([a1, a0, a2], [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0]], wall_col);
+
+        let b0 = xform(w_lb.0, base_y, w_lb.1);
+        let b1 = xform(w_hb.0, base_y, w_hb.1);
+        let b2 = xform(w_hb.0, y_high - 0.04, w_hb.1);
+        self.meshes[wall_mat].push_tri([b0, b1, b2], [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0]], wall_col);
+        self.meshes[wall_mat].push_tri([b1, b0, b2], [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0]], wall_col);
     }
 
     fn add_window(&mut self, wx: f32, wy: f32, wz: f32, yaw: f32, flower_box: bool) {
@@ -935,7 +999,10 @@ impl ArchBuilder {
 
     /// Adds a contextually reformed Vaulted Stone Archway (or Wooden Garden Arbor Gate) over a cobblestone path!
     fn add_archway(&mut self, arch: &Archway) {
+        // In push_box, yaw rotates local +Z to (-sin(yaw), cos(yaw)), so use box_yaw = -arch.yaw
+        // to align local +Z directly along wall direction (sin(arch.yaw), cos(arch.yaw))!
         let (s, c) = math::sin_cos(arch.yaw);
+        let box_yaw = -arch.yaw;
         let half_span = arch.span * 0.5;
         let ao_b = [0.76, 0.74, 0.72, 1.0];
         let ao_t = [1.0, 0.98, 0.95, 1.0];
@@ -947,19 +1014,19 @@ impl ArchBuilder {
         if arch.is_fence_gate {
             // Storybook wooden garden arbor gate with trellis lintel & hanging blooms!
             let h = arch.height.clamp(1.9, 2.5);
-            self.meshes[MAT_TIMBER].push_box([lx, lz], arch.y - 0.3, arch.y + h, 0.12, 0.12, arch.yaw, 1.0, ao_b, ao_t);
-            self.meshes[MAT_TIMBER].push_box([rx, rz], arch.y - 0.3, arch.y + h, 0.12, 0.12, arch.yaw, 1.0, ao_b, ao_t);
-            self.meshes[MAT_TIMBER].push_box([arch.x, arch.z], arch.y + h - 0.14, arch.y + h + 0.08, 0.16, half_span + 0.32, arch.yaw, 0.9, ao_b, ao_t);
+            self.meshes[MAT_TIMBER].push_box([lx, lz], arch.y - 0.3, arch.y + h, 0.12, 0.12, box_yaw, 1.0, ao_b, ao_t);
+            self.meshes[MAT_TIMBER].push_box([rx, rz], arch.y - 0.3, arch.y + h, 0.12, 0.12, box_yaw, 1.0, ao_b, ao_t);
+            self.meshes[MAT_TIMBER].push_box([arch.x, arch.z], arch.y + h - 0.14, arch.y + h + 0.08, 0.16, half_span + 0.32, box_yaw, 0.9, ao_b, ao_t);
             self.meshes[MAT_IVY].push_box(
                 [arch.x, arch.z],
                 arch.y + h - 0.04,
                 arch.y + h + 0.24,
                 0.22,
                 half_span + 0.15,
-                arch.yaw,
+                box_yaw,
                 1.2,
-                [0.36, 0.68, 0.28, 1.0],
-                [0.95, 0.52, 0.55, 1.0],
+                [0.24, 0.50, 0.18, 1.0],
+                [0.88, 0.44, 0.48, 1.0],
             );
             // Warm hanging lantern at center of arbor.
             self.meshes[MAT_GLOW].push_box(
@@ -968,7 +1035,7 @@ impl ArchBuilder {
                 arch.y + h - 0.18,
                 0.10,
                 0.10,
-                arch.yaw,
+                box_yaw,
                 1.0,
                 [1.0, 0.85, 0.45, 1.0],
                 [1.0, 0.96, 0.76, 1.0],
@@ -980,11 +1047,11 @@ impl ArchBuilder {
         let mat = mat_for_kind(arch.material);
         let pier_h = (arch.height * 0.62).max(1.55);
         let top_h = arch.height + 0.55;
-        let thick = 0.46;
+        let thick = 0.44;
 
-        // Left & right flanking stone gate piers
-        self.meshes[mat].push_box([lx, lz], arch.y - 0.5, arch.y + top_h, thick, 0.38, arch.yaw, 0.55, ao_b, ao_t);
-        self.meshes[mat].push_box([rx, rz], arch.y - 0.5, arch.y + top_h, thick, 0.38, arch.yaw, 0.55, ao_b, ao_t);
+        // Left & right flanking stone gate piers aligned cleanly along wall direction
+        self.meshes[mat].push_box([lx, lz], arch.y - 0.5, arch.y + top_h, thick, 0.38, box_yaw, 0.55, ao_b, ao_t);
+        self.meshes[mat].push_box([rx, rz], arch.y - 0.5, arch.y + top_h, thick, 0.38, box_yaw, 0.55, ao_b, ao_t);
 
         // Curved arch voussoirs spanning between left & right piers
         let arch_segs = 7usize;
@@ -1005,8 +1072,8 @@ impl ArchBuilder {
                 ay,
                 block_top,
                 thick * 0.94,
-                (arch_r * 0.36).max(0.24),
-                arch.yaw,
+                (arch_r * 0.34).max(0.22),
+                box_yaw,
                 0.58,
                 ao_b,
                 ao_t,
@@ -1020,7 +1087,7 @@ impl ArchBuilder {
             arch.y + top_h + 0.14,
             thick + 0.08,
             half_span + 0.42,
-            arch.yaw,
+            box_yaw,
             0.65,
             ao_b,
             ao_t,
@@ -1034,7 +1101,7 @@ impl ArchBuilder {
                 arch.y + top_h + 0.46,
                 thick * 0.85,
                 0.24,
-                arch.yaw,
+                box_yaw,
                 0.7,
                 ao_b,
                 ao_t,
@@ -1043,14 +1110,14 @@ impl ArchBuilder {
 
         // Suspended warm iron gatehouse lantern beneath the keystone!
         let keystone_y = spring_y + arch_r * 0.72;
-        self.meshes[MAT_TIMBER].push_box([arch.x, arch.z], keystone_y - 0.25, keystone_y + 0.05, 0.03, 0.03, arch.yaw, 1.0, ao_b, ao_t);
+        self.meshes[MAT_TIMBER].push_box([arch.x, arch.z], keystone_y - 0.25, keystone_y + 0.05, 0.03, 0.03, box_yaw, 1.0, ao_b, ao_t);
         self.meshes[MAT_GLOW].push_box(
             [arch.x, arch.z],
             keystone_y - 0.50,
             keystone_y - 0.24,
             0.12,
             0.12,
-            arch.yaw,
+            box_yaw,
             1.0,
             [1.0, 0.84, 0.42, 1.0],
             [1.0, 0.96, 0.72, 1.0],
@@ -1185,7 +1252,7 @@ impl ArchBuilder {
             "foliage_normal.tex".to_string(),
         ];
 
-        let pbr = |name: &str, alb: u32, norm: u32, mr: u32, tint: [f32; 3], rim: f32| MaterialData {
+        let pbr = |name: &str, alb: u32, norm: u32, mr: u32, tint: [f32; 3], rim: f32, ds: bool| MaterialData {
             name: name.into(),
             base_color: [tint[0], tint[1], tint[2], 1.0],
             metallic: 0.0,
@@ -1195,20 +1262,21 @@ impl ArchBuilder {
             normal_texture: Some(norm),
             metallic_roughness_texture: Some(mr),
             normal_scale: 1.0,
+            double_sided: ds,
             ..Default::default()
         };
 
         let materials = vec![
-            pbr("stone", 0, 1, 2, [1.0, 1.0, 1.0], 0.22),
-            pbr("plaster", 3, 4, 5, [1.0, 1.0, 1.0], 0.18),
-            pbr("brick", 6, 7, 8, [1.0, 1.0, 1.0], 0.22),
-            pbr("moss_stone", 9, 10, 11, [1.0, 1.0, 1.0], 0.24),
-            pbr("timber", 12, 13, 14, [1.0, 1.0, 1.0], 0.16),
-            pbr("roof_terracotta", 15, 16, 17, RoofTint::Terracotta.linear_rgb(), 0.28),
-            pbr("roof_slate", 15, 16, 17, RoofTint::Slate.linear_rgb(), 0.28),
-            pbr("roof_sage", 15, 16, 17, RoofTint::Sage.linear_rgb(), 0.26),
-            pbr("roof_honey", 15, 16, 17, RoofTint::Honey.linear_rgb(), 0.28),
-            pbr("cobble", 18, 19, 20, [1.0, 1.0, 1.0], 0.18),
+            pbr("stone", 0, 1, 2, [1.0, 1.0, 1.0], 0.20, false),
+            pbr("plaster", 3, 4, 5, [1.0, 1.0, 1.0], 0.16, false),
+            pbr("brick", 6, 7, 8, [1.0, 1.0, 1.0], 0.20, false),
+            pbr("moss_stone", 9, 10, 11, [1.0, 1.0, 1.0], 0.22, false),
+            pbr("timber", 12, 13, 14, [1.0, 1.0, 1.0], 0.14, true),
+            pbr("roof_terracotta", 15, 16, 17, RoofTint::Terracotta.linear_rgb(), 0.24, true),
+            pbr("roof_slate", 15, 16, 17, RoofTint::Slate.linear_rgb(), 0.24, true),
+            pbr("roof_sage", 15, 16, 17, RoofTint::Sage.linear_rgb(), 0.22, true),
+            pbr("roof_honey", 15, 16, 17, RoofTint::Honey.linear_rgb(), 0.24, true),
+            pbr("cobble", 18, 19, 20, [1.0, 1.0, 1.0], 0.16, false),
             MaterialData {
                 name: "window_glow".into(),
                 base_color: [0.96, 0.78, 0.42, 1.0],

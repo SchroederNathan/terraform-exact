@@ -56,7 +56,7 @@ if (import.meta.main) await proof(import.meta, async ({ open, check, out, host, 
   const node = (tree, id) => tree.nodes.find((n) => n.props?.testId === id);
   const initial = await s.tree();
   check('world and tool dock mount on launch', !!node(initial, 'world') && !!node(initial, 'tool-dock'));
-  check('starter telemetry shows cottages, arches, and trees', node(initial, 'hud-stats')?.props?.text === '3 builds · 2 arches · 30 trees');
+  check('starter telemetry shows cottages, arches, and trees', node(initial, 'hud-stats')?.props?.text === '3 builds · 3 arches · 29 trees');
   await s.tap('btn-time');
   await s.clock('+100');
   check('time button advances to Sunset', node(await s.tree(), 'time-label')?.props?.text === 'Sunset');

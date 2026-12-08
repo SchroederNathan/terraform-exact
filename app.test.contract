@@ -3,7 +3,7 @@ test "Gladecraft opens into the live starter glade and switches tools, materials
   expect tree has "world"
   expect tree has "tool-dock"
   expect text "time-label" == "Golden Hour"
-  expect text "hud-stats" == "3 builds · 2 arches · 30 trees"
+  expect text "hud-stats" == "3 builds · 3 arches · 29 trees"
 
   tap "tool-wall"
   clock +100

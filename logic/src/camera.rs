@@ -110,7 +110,7 @@ pub fn update_camera(w: &mut World, input: &Input) {
     let ground_y = w.resource::<GladeState>().terrain.height_at(target_x, target_z).max(0.0);
     let target_y = {
         let mut cam = w.resource_mut::<OrbitCamera>();
-        cam.target_y = math::ease(cam.target_y, ground_y + 0.65, 0.12, dt);
+        cam.target_y = math::ease(cam.target_y, ground_y + 1.45, 0.12, dt);
         cam.target_y
     };
 
